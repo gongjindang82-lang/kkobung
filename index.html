@@ -37,8 +37,6 @@
       <p id="draftmsg"></p>
       <ul id="draftlist"></ul>
       <div id="draftchoices"></div>
-      <button id="draftok" class="primary" type="button">등록하기</button>
-      <button id="draftagain" type="button">다시 말하기</button>
       <button id="draftno" type="button">취소</button>
     </div>
     <div id="answer" aria-live="polite" hidden>
@@ -145,10 +143,14 @@
         <li>말을 알아듣는 것은 정해진 규칙으로 해요. 틀리게 분류되면 ‘전체 기록 확인·고치기’에서 바꿔 주세요.</li>
         <li>보험은 말한 내용만 적어요. 약관이나 실제 지급 여부는 확인하지 않아요.</li>
       </ul>
-      <p class="hint">앱 버전 4.0</p>
+      <p class="hint">앱 버전 4.1</p>
     </details>
   </section>
 </main>
+<div id="bar" hidden>
+  <button id="draftok" type="button" disabled>등록하기</button>
+  <button id="draftagain" type="button">다시 말하기</button>
+</div>
 <div id="print"></div>
 <script src="core.js"></script>
 <script src="app.js"></script>

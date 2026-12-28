@@ -60,6 +60,7 @@
     view = name;
     for (const v of document.querySelectorAll('.view')) v.hidden = v.id !== name;
     $('flash').hidden = true;
+    bar();
     render();
     scrollTo(0, 0);
   }
@@ -187,9 +188,19 @@
   const changed = (next) => { const old = new Map(state.records.map((r) => [r.id, JSON.stringify(r)])); return next.records.filter((r) => old.get(r.id) !== JSON.stringify(r)); };
   const speakIf = (byVoice, text) => { if (byVoice && settings.voiceReply && !inFocus(new Date().toTimeString().slice(0, 5))) speakOut(text); };
   function adopt(next) { for (const k of ['subjects', 'pending', 'context', 'lastIds', 'aliases']) state[k] = next[k]; }
-  function closeDraft() { draft = null; $('draft').hidden = true; $('draftlist').replaceChildren(); $('draftchoices').replaceChildren(); }
+  // 아래에 고정된 '등록하기 / 다시 말하기' 막대. 듣기 시작할 때부터 같은 자리에 있다.
+  let barOn = false;
+  function bar(on, label, disabled) {
+    if (on !== undefined) barOn = on;
+    if (label) $('draftok').textContent = label;
+    if (disabled !== undefined) $('draftok').disabled = disabled;
+    $('bar').hidden = !barOn || view !== 'home';
+    document.body.classList.toggle('barred', !$('bar').hidden);
+  }
+  function hidePanel() { $('draft').hidden = true; $('draftlist').replaceChildren(); $('draftchoices').replaceChildren(); $('draftno').hidden = true; bar(false); }
+  function closeDraft() { draft = null; hidePanel(); }
   const DRAFT_HINT = '아직 저장하지 않았어요.';
-  function draftRow(r, isNew) {
+  function draftRow(r, isNew, readonly) {
     const t = today(), li = el('li');
     if (r.type === 'insurance') { li.append(el('b', isNew ? '보험' : '바꿀 보험'), el('span', ' ' + r.text)); return li; }
     const state_ = r.status === 'cancelled' ? '지우기' : r.status === 'done' ? '완료' : isNew ? '' : '바꾸기';
@@ -197,6 +208,7 @@
     li.append(el('b', r.text));
     if (r.type !== 'shopping') {
       const box = el('small', r.date ? `${r.date.slice(0, 4) === t.slice(0, 4) ? '' : r.date.slice(0, 4) + '년 '}${Core.label(r.date)}${r.guessed ? ' (날짜 말 안 해서 오늘)' : ''} ` : '날짜 없음 ');
+      if (readonly) { li.append(box); return li; }
       const input = el('input'); input.type = 'date'; input.value = r.date || ''; input.setAttribute('aria-label', '날짜 고치기');
       input.onchange = () => { r.date = input.value || null; r.guessed = false; if (r.needs === 'date' && r.date) { r.needs = null; if (draft.next.pending && draft.next.pending.id === r.id) draft.next.pending = null; draft.out = { reply: '', choices: [] }; } drawDraft(); };
       box.append(input); li.append(box);
@@ -209,7 +221,8 @@
     const ask = (draft.out.reply || '').split('\n').filter((l) => /\?$|요\?/.test(l)).join('\n');
     $('draft').hidden = false;
     $('draftmsg').textContent = `${fresh ? '이대로 등록할까요?' : '이렇게 바꿀까요?'}\n${DRAFT_HINT}${ask ? '\n' + ask : ''}`;
-    $('draftok').textContent = fresh ? '등록하기' : '바꾸기';
+    $('draftno').hidden = false;
+    bar(true, fresh ? '등록하기' : '바꾸기', false);
     $('draftlist').replaceChildren(...rows.map((r) => draftRow(r, !old.has(r.id))));
     $('draftchoices').replaceChildren(...(draft.out.choices || []).map((c) => button(c.label, () => {
       const work = draft.next; work.pending = null;
@@ -231,7 +244,7 @@
     speakIf(byVoice, `${$('draftmsg').textContent.split('\n')[0]} ${changed(work).map((r) => r.text).join(', ')}`);
     $('draft').scrollIntoView({ block: 'nearest' });
   }
-  async function commit() {
+  async function commit(byVoice) {
     if (!draft) return;
     const d = draft, rows = changed(d.next);
     closeDraft();
@@ -242,28 +255,40 @@
     render();
     show({ reply: `저장했어요.\n${rows.map((r) => '· ' + (r.type === 'insurance' ? r.text : Core.hit(r, today()))).join('\n')}` });
     note('');
+    speakIf(byVoice, '저장했어요.');
   }
-  $('draftok').onclick = commit;
-  $('draftno').onclick = () => { closeDraft(); note('취소했어요. 저장하지 않았어요.'); };
-  $('draftagain').onclick = () => { closeDraft(); note(''); $('mic').onclick(); };
 
-  async function submit(text, byVoice) {
-    if (!text.trim()) return;
-    $('text').value = '';
-    if (draft) {
-      if (/^(응|네|넵|예|맞아|맞아요|그래|등록해\s?줘?|저장해\s?줘?)[.!]?$/.test(text.trim()) && !draft.next.pending) return note('‘등록하기’ 버튼을 눌러 주세요.');
-      // 확인 중에 되물은 것(누구, 언제)에 답하면 저장 전 내용만 고친다.
-      if (draft.next.pending) {
-        const work = copy(draft.next), ids = new Set(work.records.map((r) => r.id));
-        const out = Core.handle(text, work, new Date());
-        if (work.records.every((r) => ids.has(r.id)) && JSON.stringify(work.records) !== JSON.stringify(draft.next.records)) { draft = { next: work, out }; return drawDraft(); }
-      }
+  // 말한 문장을 사본에서 해석한다. 확인 중에 되물은 것(누구, 언제)에 대한 답이면 저장 전 내용만 고친다.
+  function interpret(text) {
+    if (draft && draft.next.pending) {
+      const work = copy(draft.next), ids = new Set(work.records.map((r) => r.id));
+      const out = Core.handle(text, work, new Date());
+      if (work.records.every((r) => ids.has(r.id)) && JSON.stringify(work.records) !== JSON.stringify(draft.next.records)) return { work, out, answer: true };
     }
     const work = copy(state);
-    const out = Core.handle(text, work, new Date());
+    return { work, out: Core.handle(text, work, new Date()) };
+  }
+  // 화면에 보여 준 내용과 마지막 인식 결과가 같은지 비교하는 값
+  const signature = (a) => JSON.stringify(changed(a.work).map((r) => [r.type, r.subject, r.insured, r.date, r.time, r.text, r.item, r.status, r.coverages]));
+  // 새 기록만 있고 날짜·대상·분류를 되물을 것이 없을 때만 바로 등록할 수 있다.
+  const clear = (a) => {
+    const rows = changed(a.work), old = new Set(state.records.map((r) => r.id));
+    return rows.length > 0 && !a.work.pending && !(a.out.choices || []).length && rows.every((r) => !old.has(r.id) && !r.needs && r.type !== 'memo');
+  };
+
+  async function submit(text, byVoice, approved) {
+    if (!text.trim()) return;
+    $('text').value = '';
+    if (draft && !draft.next.pending && /^(응|네|넵|예|맞아|맞아요|그래|등록해\s?줘?|저장해\s?줘?)[.!]?$/.test(text.trim())) { drawDraft(); return note('‘등록하기’ 버튼을 눌러 주세요.'); }
+    const a = interpret(text);
+    // 듣는 중에 누른 '등록하기': 그때 보여 준 내용과 똑같고 분명할 때만 저장한다.
+    if (approved && clear(a) && signature(a) === approved) { draft = { next: a.work, out: a.out }; return commit(byVoice); }
+    if (a.answer) { draft = { next: a.work, out: a.out }; return drawDraft(); }
     // 새로 적는 말이면 앞의 미확인 내용은 버린다. 질문은 그대로 둔다.
-    if (draft && changed(work).length) closeDraft();
-    await settle(work, out, byVoice);
+    if (draft && changed(a.work).length) closeDraft();
+    await settle(a.work, a.out, byVoice);
+    if (draft) drawDraft(); else hidePanel();
+    if (approved && draft) note('내용을 한 번 더 확인하고 눌러 주세요.');
   }
   $('form').onsubmit = (e) => { e.preventDefault(); submit($('text').value, false); };
   $('text').onkeydown = (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); $('form').requestSubmit(); } };
@@ -291,6 +316,7 @@
   }
   function addPart(s) {
     const t = (s.final || s.interim).trim();
+    if (!s.final && s.interim.trim()) s.rough = true;
     s.final = s.interim = '';
     if (!t) return;
     const prev = s.parts[s.parts.length - 1];
@@ -298,25 +324,48 @@
     // 앞 내용을 포함해서 다시 돌려주는 휴대폰도 있다.
     if (prev && t.startsWith(prev)) s.parts[s.parts.length - 1] = t; else s.parts.push(t);
   }
+  // 듣는 동안 지금까지의 내용을 미리 보여 주고, '등록하기'는 내용이 있을 때만 켠다.
+  function livePreview(s) {
+    const text = s.parts.concat(s.final || s.interim).join(' ').trim();
+    $('draft').hidden = false;
+    $('draftno').hidden = true;
+    $('draftchoices').replaceChildren();
+    s.shown = '';
+    if (!text) {
+      $('draftmsg').textContent = '말씀하세요.\n아직 저장하지 않았어요.';
+      $('draftlist').replaceChildren();
+      return bar(true, '등록하기', true);
+    }
+    const a = interpret(text), rows = changed(a.work), old = new Set(state.records.map((r) => r.id));
+    s.shown = signature(a);
+    $('draftmsg').textContent = rows.length ? '다 말했으면 등록하기를 누르세요.\n아직 저장하지 않았어요.' : '질문이면 잠시 뒤 답해 드려요.';
+    $('draftlist').replaceChildren(...rows.map((r) => draftRow(r, !old.has(r.id), true)));
+    bar(true, rows.length ? '등록하기' : '바로 답 듣기', false);
+  }
+  const restorePanel = () => (draft ? drawDraft() : hidePanel());
   function finish(s) {
     if (session !== s) return;
     session = null;
     clearTimeout(s.quiet); clearTimeout(s.total);
     micState(false);
-    if (s.cancelled) return note('말하기를 취소했어요. 적지 않았어요.');
+    if (s.cancelled) { restorePanel(); return note('말하기를 취소했어요. 적지 않았어요.'); }
     addPart(s);
     const text = s.parts.join(' ').trim();
+    if (!text) restorePanel();
     if (!text) return s.error && s.error !== 'aborted' ? useKeyboard(ERRORS[s.error] || '말을 알아듣지 못했어요.') : note('아무 말도 못 들었어요. 버튼을 다시 눌러 주세요.');
     // 같은 결과가 연달아 오면 한 번만 처리한다.
-    if (text === last.text && Date.now() - last.at < 4000) return;
+    if (text === last.text && Date.now() - last.at < 4000 && !s.approved) return restorePanel();
     last = { text, at: Date.now() };
     note(`들은 말: ${Core.display(text, state)}${s.error && s.error !== 'aborted' ? '\n(중간에 끊겼어요. 빠진 말이 있으면 다시 말해 주세요.)' : ''}`);
-    submit(text, true);
+    // 마지막 최종 글자를 받지 못했거나 오류가 있었으면 바로 저장하지 않는다.
+    submit(text, true, s.approved && !s.rough && !s.error ? s.approved : (s.approved ? 'recheck' : undefined));
   }
   // 그만 듣기: 지금까지 들은 것으로 처리한다.
   function wrapUp(s) {
     if (session !== s) return;
     s.done = true;
+    clearTimeout(s.quiet);
+    bar(undefined, null, true);
     note('알아듣는 중이에요…');
     try { s.rec.stop(); } catch (e) {}
     setTimeout(() => finish(s), 2000);
@@ -338,7 +387,9 @@
         else interim += r[0].transcript;
       }
       s.final = fin; s.interim = interim; s.heard = Date.now();
+      if (s.done) return; // 마무리 중에 늦게 온 글자는 저장 전 비교에만 쓴다.
       note(`듣는 중: ${Core.display(s.parts.concat(fin || interim).join(' '), state)}`);
+      livePreview(s);
       clearTimeout(s.quiet);
       s.quiet = setTimeout(() => wrapUp(s), QUIET);
     };
@@ -362,8 +413,25 @@
     try { segment(s); } catch (e) { session = null; return useKeyboard('음성인식을 시작하지 못했어요.'); }
     s.total = setTimeout(() => wrapUp(s), MAX_TOTAL);
     micState(true);
+    $('answer').hidden = true;
+    livePreview(s);
     note('듣고 있어요. 다 말하고 잠시 기다리거나 마이크를 한 번 더 누르세요.');
   }
+  $('draftok').onclick = () => {
+    const s = session;
+    if (!s) return commit();
+    if (s.done) return;
+    s.approved = s.shown || 'recheck';
+    wrapUp(s);
+  };
+  $('draftno').onclick = () => { closeDraft(); note('취소했어요. 저장하지 않았어요.'); };
+  // 다시 말하기: 저장 전 내용만 버리고 새로 듣는다. 이미 저장한 기록은 건드리지 않는다.
+  $('draftagain').onclick = () => {
+    const s = session;
+    closeDraft();
+    if (s) { s.cancelled = true; try { s.rec.abort(); } catch (e) {} finish(s); }
+    setTimeout(() => { if (!session) $('mic').onclick(); }, s ? 250 : 0);
+  };
   $('mic').onclick = () => {
     if (session) return wrapUp(session);
     if (!settings.voiceOk) { $('consent').hidden = false; return; }

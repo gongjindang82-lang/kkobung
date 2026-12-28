@@ -31,7 +31,7 @@ label{display:block;margin:8px 0}
 input[type=checkbox]{width:26px;height:26px;vertical-align:-5px}
 #print{display:none}
 @media print{
-  header,main{display:none}
+  header,main,#bar{display:none!important}
   #print{display:block;font-size:12pt;background:#fff}
   body{background:#fff;font-size:12pt}
   #print table{width:100%;border-collapse:collapse}
@@ -61,3 +61,9 @@ h3{color:var(--main)}
 #draftlist input{border:2px solid var(--line);border-radius:10px;padding:4px 8px}
 #draftchoices{display:flex;flex-direction:column;gap:8px}
 #linktext{font-size:14px;word-break:break-all}
+#bar{position:fixed;left:0;right:0;bottom:0;display:flex;gap:10px;padding:10px 12px calc(10px + env(safe-area-inset-bottom));background:var(--bg);border-top:2px solid var(--line)}
+#bar button{min-height:72px}
+#draftok{flex:3;background:var(--main);color:#fff;font-size:28px}
+#draftok:disabled{opacity:.45}
+#draftagain{flex:2}
+body.barred main{padding-bottom:130px}
