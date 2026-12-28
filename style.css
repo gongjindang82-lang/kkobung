@@ -1,0 +1,39 @@
+:root{--bg:#fff8ef;--ink:#2d1f17;--main:#c2562f;--card:#fff;--line:#ecd9c4}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:22px/1.55 system-ui,"Noto Sans KR",sans-serif;word-break:keep-all;overflow-wrap:anywhere}
+header{text-align:center;padding:18px 16px 4px}
+h1{margin:0;font-size:32px;color:var(--main)}
+#today{margin:4px 0 0}
+main{max-width:640px;margin:0 auto;padding:8px 16px 48px}
+h2{font-size:26px;margin:28px 0 8px}
+h3{font-size:22px;margin:22px 0 6px}
+button,input,select,textarea{font:inherit;color:inherit}
+button{min-height:56px;border:2px solid var(--main);border-radius:14px;background:var(--card);padding:8px 16px;cursor:pointer}
+.wide,form button{width:100%;margin-top:8px}
+#mic{display:flex;flex-direction:column;align-items:center;justify-content:center;width:220px;height:220px;margin:16px auto;border-radius:50%;background:var(--main);color:#fff;border:8px solid #f2c9ae}
+#mic span{font-size:72px;line-height:1.1}
+#mic.on{animation:pulse 1s infinite alternate}
+@keyframes pulse{to{transform:scale(1.06)}}
+#micnote{text-align:center;margin:0 0 8px}
+textarea{width:100%;border:2px solid var(--line);border-radius:14px;padding:12px;background:var(--card)}
+#answer{background:var(--card);border:3px solid var(--main);border-radius:16px;padding:14px;margin-top:16px}
+#reply{white-space:pre-line;margin:0 0 10px}
+#choices{display:flex;flex-direction:column;gap:8px;margin-bottom:8px}
+ul{list-style:none;padding:0;margin:0}
+li{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:10px 12px;margin-bottom:8px;display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between}
+li span{flex:1 1 60%}
+li button{min-height:48px}
+ul.hint li{display:list-item;list-style:disc;margin-left:22px;background:none;border:0;padding:0}
+.hint{font-size:18px}
+details{margin-top:32px;font-size:20px}
+summary{min-height:48px;cursor:pointer}
+label{display:block;margin:8px 0}
+input[type=checkbox]{width:26px;height:26px;vertical-align:-5px}
+#print{display:none}
+@media print{
+  header,main{display:none}
+  #print{display:block;font-size:12pt;background:#fff}
+  body{background:#fff;font-size:12pt}
+  #print table{width:100%;border-collapse:collapse}
+  #print td,#print th{border:1px solid #888;padding:4px 6px;text-align:left;vertical-align:top}
+}

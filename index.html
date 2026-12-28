@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'">
+<meta name="theme-color" content="#c2562f">
+<title>엄마의 꼬붕</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header><h1>엄마의 꼬붕</h1><p id="today"></p></header>
+<main>
+  <button id="heard" class="wide" hidden>🔔 오늘 할 말 듣기</button>
+  <button id="mic" aria-label="말하기"><span>🎤</span><b>눌러서 말하기</b></button>
+  <p id="micnote" role="status"></p>
+  <form id="form">
+    <textarea id="text" rows="2" placeholder="여기를 누르고 말하거나 적어 주세요" aria-label="말할 내용"></textarea>
+    <button type="submit">꼬붕아, 적어 줘</button>
+  </form>
+  <section id="answer" aria-live="polite" hidden>
+    <p id="reply"></p>
+    <div id="choices"></div>
+    <button id="read" type="button">🔊 읽어 주기</button>
+  </section>
+  <section id="over" hidden><h2>며칠 지난 일이 있어요</h2><ul id="overlist"></ul></section>
+  <section><h2>오늘</h2><ul id="list"></ul></section>
+  <section><h2>살 것</h2><ul id="shop"></ul></section>
+
+  <details>
+    <summary>가족이 도와줄 때 (설정·백업)</summary>
+    <h3>전체 기록</h3><ul id="all"></ul>
+    <h3>이름 대신 별칭 쓰기</h3>
+    <p class="hint" id="aliascount"></p>
+    <button id="aliasopen" type="button">별칭 보기·고치기</button>
+    <div id="aliasbox" hidden>
+      <p class="hint">한 줄에 하나씩 ‘이름/줄인이름=별칭’. 이름은 이 휴대폰에만 저장되고 백업 파일에도 넣지 않아요.</p>
+      <textarea id="aliases" rows="7" autocomplete="off" spellcheck="false" placeholder="홍길동/길동=G"></textarea>
+      <button id="aliassave" type="button">별칭 저장</button>
+      <button id="aliasclose" type="button">닫기</button>
+    </div>
+    <h3>월간 기록 PDF</h3>
+    <label>대상 <select id="pdfwho"></select></label>
+    <label>달 <input type="month" id="pdfmonth"></label>
+    <button id="pdf" type="button">PDF로 저장 (인쇄 화면)</button>
+    <h3>백업</h3>
+    <button id="export" type="button">백업 파일 내보내기</button>
+    <label class="file">백업에서 되살리기 <input type="file" id="import" accept=".json,application/json"></label>
+    <button id="ics" type="button">예약을 휴대폰 달력으로 보내기</button>
+    <p class="hint">달력 파일에는 시각만 넣고 제목은 ‘꼬붕이가 할 말이 있어요’로 적습니다. 앱이 꺼져 있어도 울리는 알람은 달력을 써 주세요.</p>
+    <h3>알림과 소리</h3>
+    <label><input type="checkbox" id="speak"> 말로 물으면 소리로도 답하기</label>
+    <label><input type="checkbox" id="notify"> 하루 한 번 알림 (앱이 켜져 있을 때)</label>
+    <label>알림 시각 <input type="time" id="ntime" value="09:00"></label>
+    <label>집중 시간 <input type="time" id="f1"> ~ <input type="time" id="f2"></label>
+    <h3>꼭 알아 두세요</h3>
+    <ul class="hint">
+      <li>기록은 이 휴대폰(브라우저) 안에만 저장됩니다. 인터넷으로 보내지 않습니다.</li>
+      <li>브라우저의 ‘인터넷 사용 기록·사이트 데이터 삭제’를 하거나 앱을 지우면 기록이 사라질 수 있습니다. 백업 파일을 자주 내보내 주세요.</li>
+      <li>음성 파일과 사진은 저장하지 않습니다. 사진·캡처 글자 읽기는 아직 지원하지 않습니다.</li>
+      <li>자판의 마이크는 휴대폰 키보드 회사의 음성인식이며, 설정에 따라 음성이 그 회사 서버로 갈 수 있습니다.</li>
+      <li>사람 이름은 별칭(예: A 어르신)으로 말해 주세요.</li>
+    </ul>
+    <p id="storage" class="hint"></p>
+    <button id="ntest" type="button">알림 시험해 보기</button>
+    <h3>홈 화면에 설치</h3>
+    <button id="install" type="button" hidden>홈 화면에 설치</button>
+    <p class="hint">Chrome: 오른쪽 위 ⋮ → ‘홈 화면에 추가’ → ‘설치’. 삼성 인터넷: 아래 ≡ → ‘현재 페이지 추가’ → ‘홈 화면’.</p>
+  </details>
+</main>
+<div id="print"></div>
+<script src="core.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
