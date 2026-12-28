@@ -41,6 +41,7 @@
     </div>
     <div id="answer" aria-live="polite" hidden>
       <p id="reply"></p>
+      <button id="reportpdf" class="wide" type="button" hidden>PDF로 저장 (인쇄 화면)</button>
       <div id="choices"></div>
       <button id="read" type="button">🔊 읽어 주기</button>
     </div>
@@ -85,6 +86,9 @@
         <button id="setapply" type="button">이대로 적용</button>
         <button id="setcancel" type="button">그만두기</button>
       </div>
+      <p class="hint">링크를 눌렀는데 ‘적용하기’가 안 나오면: 링크를 길게 눌러 복사한 뒤 아래에 붙여넣으세요.</p>
+      <textarea id="linkpaste" rows="2" autocomplete="off" spellcheck="false" aria-label="받은 설정 링크"></textarea>
+      <button id="linkopen" type="button">붙여넣은 링크 적용하기</button>
       <button id="setexport" type="button">지금 설정만 파일로 내보내기</button>
       <button id="linkmake" type="button">엄마 휴대폰용 설정 링크 만들기</button>
       <div id="linkbox" hidden>
@@ -97,6 +101,10 @@
 
     <details><summary>전체 기록 확인·고치기</summary>
       <ul id="all"></ul>
+    </details>
+
+    <details><summary>휴지통 (삭제한 기록)</summary>
+      <ul id="trash"></ul>
     </details>
 
     <details><summary>별칭·잘못 들리는 말</summary>
@@ -143,7 +151,7 @@
         <li>말을 알아듣는 것은 정해진 규칙으로 해요. 틀리게 분류되면 ‘전체 기록 확인·고치기’에서 바꿔 주세요.</li>
         <li>보험은 말한 내용만 적어요. 약관이나 실제 지급 여부는 확인하지 않아요.</li>
       </ul>
-      <p class="hint">앱 버전 4.1</p>
+      <p class="hint">앱 버전 4.2</p>
     </details>
   </section>
 </main>

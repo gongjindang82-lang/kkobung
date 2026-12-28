@@ -21,12 +21,43 @@
   const KNUM = { 한: 1, 두: 2, 세: 3, 네: 4, 다섯: 5, 여섯: 6, 일곱: 7, 여덟: 8, 아홉: 9, 열: 10, 열한: 11, 열두: 12 };
   const PAST = /(았|었|였|했|갔|왔|탔|샀|봤|드렸|먹었|받았|[가-힣]겼|[가-힣]렸)(어|고|는|지|던|다|네|음|$| )|아팠|했던|지난/;
 
+  // 연도를 말하지 않은 날짜가 지난 일인지 앞일인지 가리는 말
+  function dateCue(text) {
+    const booked = /(예약|예정|약속)(을|를|은|는)?\s?(했|해\s?(놨|뒀|두)|잡|됐|되어|돼|있)|잡혀|잡았/.test(text);
+    const done = /다녀|갔다\s?왔|갔었|갔어|갔고|왔어|받았|받고\s?왔|했었|봤|였|샀|드렸|냈어|끝났|아팠/.test(text);
+    const ahead = booked || /예약|예정|약속|해야|가야|받아야|받을|갈\s?(거|게|날)|할\s?(거|게|일)|있어|있고|있대|만나기/.test(text);
+    if (booked) return /다녀|갔다\s?왔|받고\s?왔/.test(text) ? 'both' : 'future';
+    if (done) return 'past';
+    if (ahead) return PAST.test(text) ? 'both' : 'future';
+    return PAST.test(text) ? 'past' : 'none';
+  }
+  // 그 월일이 실제로 있는 해만 고른다(2월 29일).
+  function occurrence(today, month, day, dir) {
+    for (let y = +today.slice(0, 4), i = 0; i < 9; i++, y += dir) {
+      const v = ymd(y, month - 1, day);
+      if (+v.slice(5, 7) !== month) continue;
+      if (dir < 0 ? v <= today : v >= today) return v;
+    }
+    return null;
+  }
+  // { date } 또는 둘 중 골라야 하면 { options: [지난 날, 앞날] }
+  function guessYear(today, month, day, cue) {
+    const prev = occurrence(today, month, day, -1), next = occurrence(today, month, day, 1);
+    if (!prev || !next) return null;
+    if (prev === next || cue === 'past') return { date: prev };
+    if (cue === 'future') return { date: next };
+    const ago = diffDays(today, prev), ahead = diffDays(next, today);
+    if (cue === 'none' && ago <= 90 && ago <= ahead) return { date: prev };
+    if (cue === 'none' && ahead <= 90 && ahead < ago) return { date: next };
+    return { options: [prev, next] };
+  }
+
   // 문장에서 날짜·시간을 찾고, 찾은 표현을 뺀 나머지도 돌려준다.
   function parseWhen(text, now) {
     const today = kstToday(now);
     const past = PAST.test(text);
-    let rest = text, date = null, time = null, uncertain = false;
-    const take = (re, fn) => { if (date) return; const m = rest.match(re); if (!m) return; const v = fn(m); if (v) { date = v; rest = rest.replace(m[0], ' '); } };
+    let rest = text, date = null, time = null, uncertain = false, options = null;
+    const take = (re, fn) => { if (date || options) return; const m = rest.match(re); if (!m) return; const v = fn(m); if (v) { date = v; rest = rest.replace(m[0], ' '); } };
 
     take(/그저께|그제/, () => addDays(today, -2));
     take(/어제|어저께/, () => addDays(today, -1));
@@ -46,19 +77,26 @@
       return addDays(today, diff);
     });
     take(/(\d{4})\s?년\s?(\d{1,2})\s?월\s?(\d{1,2})\s?일/, (m) => ymd(+m[1], m[2] - 1, +m[3]));
-    take(/작년\s?(\d{1,2})\s?월\s?(\d{1,2})\s?일/, (m) => ymd(+today.slice(0, 4) - 1, m[1] - 1, +m[2]));
-    take(/(\d{1,2})\s?월\s?(\d{1,2})\s?일/, (m) => {
-      const y = +today.slice(0, 4); let v = ymd(y, m[1] - 1, +m[2]);
-      if (!past && diffDays(today, v) > 0) v = ymd(y + 1, m[1] - 1, +m[2]);
-      if (past && diffDays(v, today) > 0) v = ymd(y - 1, m[1] - 1, +m[2]);
-      return v;
-    });
+    take(/(작년|올해|내년)\s?(\d{1,2})\s?월\s?(\d{1,2})\s?일/, (m) => ymd(+today.slice(0, 4) + { 작년: -1, 올해: 0, 내년: 1 }[m[1]], m[2] - 1, +m[3]));
+    const md = !date && rest.match(/(?<!\d)(\d{1,2})\s?월\s?(\d{1,2})\s?일/);
+    if (md && +md[1] >= 1 && +md[1] <= 12 && +md[2] >= 1 && +md[2] <= 31) {
+      const g = guessYear(today, +md[1], +md[2], dateCue(text));
+      if (g) { date = g.date || null; options = g.options || null; rest = rest.replace(md[0], ' '); }
+    }
     take(/(이번\s?달|다음\s?달|담달|지난\s?달)?\s?(?<!\d)(\d{1,2})일(?!\s?(동안|간|치|째|분))/, (m) => {
       const y = +today.slice(0, 4); let mo = +today.slice(5, 7) - 1; const w = (m[1] || '').replace(/\s/g, ''), day = +m[2];
       if (day < 1 || day > 31) return null;
       if (w === '다음달' || w === '담달') mo += 1;
       else if (w === '지난달') mo -= 1;
-      else if (!w) { if (!past && ymd(y, mo, day) < today) mo += 1; if (past && ymd(y, mo, day) > today) mo -= 1; }
+      else if (!w) {
+        const cue = dateCue(text), v = ymd(y, mo, day);
+        if (cue === 'past' && v > today) mo -= 1;
+        else if (cue === 'future' && v < today) mo += 1;
+        else if (cue !== 'past' && cue !== 'future' && v !== today) {
+          // 이번 달의 지난 날인지 다음 달인지 알 수 없으면 묻는다.
+          if (v < today) { options = [v, ymd(y, mo + 1, day)]; rest = rest.replace(m[0], ' '); return null; }
+        }
+      }
       return ymd(y, mo, day);
     });
     if (!date && /며칠|다음\s?주|담주|이번\s?주|지난\s?주|저번\s?주|다음\s?달|지난\s?달|저번\s?달|월말|월초|주말|얼마\s?전/.test(rest)) uncertain = true;
@@ -76,7 +114,7 @@
         rest = rest.replace(tm[0], ' ');
       }
     }
-    return { date, time, uncertain: uncertain && !date, rest: rest.replace(/\s+/g, ' ').trim() };
+    return { date, time, uncertain: !date && (uncertain || !!options), options, rest: rest.replace(/\s+/g, ' ').trim() };
   }
 
   // ---------- 대상자(별칭) ----------
@@ -206,7 +244,7 @@
   }
 
   // ---------- 분류 ----------
-  const HEALTH = /병원|입원|퇴원|처방|진료|검진|외래|응급|약\s?(을\s?)?(타|탔|받|수령|지어|지었)|약국|아프|아팠|아파|열이|열\s?나|고열|발열|기침|통증|어지러|어지럽|설사|구토|토했|두통|혈압|혈당|감기|증상|증세|발작|경련|쓰러|기절|낙상|넘어지|넘어졌|숨\s?(이\s?)?(차|찼|가빠|가쁘)|잠을?\s?못\s?(자|잤|주무)|다쳤|다치|골절|수술/;
+  const HEALTH = /병원|입원|퇴원|처방|진료|검진|외래|응급|약\s?(을\s?)?(타|탔|받|수령|지어|지었)|약국|아프|아팠|아파|열이|열\s?나|고열|발열|기침|통증|어지러|어지럽|설사|구토|토했|두통|혈압|혈당|감기|증상|증세|발작|경련|쓰러|기절|낙상|넘어지|넘어졌|숨\s?(이\s?)?(차|찼|가빠|가쁘)|잠을?\s?못\s?(자|잤|주무)|다쳤|다치|골절|수술|깁스|기브스|물리치료|재활(?!용)|치료|정형외과|내과|치과|안과|한의원|주사|검사/;
   const SHOP = /사야|사\s?와야|살\s?(것|거)|장\s?봐야|떨어졌|떨어져|다\s?먹었/;
   const WISH = /사려고|살까|사고\s?싶|살\s?(예정|생각)|장만|바꿔야\s?(겠|할)/;
   const WORK = /근무|업무|일지|청소해|도와\s?드|드렸|서비스|출근|퇴근|케어|목욕|식사\s?(도|수발|챙)|말벗|방문했/;
@@ -225,7 +263,7 @@
 
   function classify(clause, w, today) {
     const future = w.date && w.date > today;
-    const past = PAST.test(clause);
+    const past = PAST.test(clause) || !!(w.date && w.date < today);
     if (SHOP.test(clause)) return { type: 'shopping' };
     if (WISH.test(clause)) return { type: 'wish' };
     if (HEALTH.test(clause)) {
@@ -263,7 +301,8 @@
     const bits = [];
     if (r.date) {
       const late = r.status === 'open' && r.type === 'todo' && !r.time && r.date < today;
-      bits.push(r.date === today ? '오늘' : r.date === addDays(today, 1) ? '내일' : late ? `${label(r.date)}부터` : label(r.date));
+      const year = r.date.slice(0, 4) === today.slice(0, 4) ? '' : `${r.date.slice(0, 4)}년 `;
+      bits.push(r.date === today ? '오늘' : r.date === addDays(today, 1) ? '내일' : year + label(r.date) + (late ? '부터' : ''));
     }
     if (r.time) bits.push(timeLabel(r.time));
     const state = r.status === 'done' ? ' (완료)' : r.status === 'cancelled' ? ' (취소)' : '';
@@ -506,9 +545,18 @@
     return scored.filter((x) => x.s === max).map((x) => x.r);
   }
 
+  // 날짜에 맞춰 '앞으로의 일정'과 '지난 건강 기록'을 바꾼다.
+  function retype(r, date, today) {
+    if (!date) return r.type;
+    const health = HEALTH.test(`${r.text} ${r.original || ''}`);
+    if (r.type === 'schedule' && health && date < today) return 'health';
+    if (r.type === 'health' && date > today) return 'schedule';
+    return r.type;
+  }
   function applyOp(state, op, now) {
     const today = kstToday(now);
     if (op.kind === 'noop') return { reply: '그대로 두었어요.' };
+    if (op.kind === 'report') return askReport(state, op.who, op.month, today);
     if (op.kind === 'name') {
       if (op.yes) state.aliases = mergeAliases(state.aliases, [{ alias: op.alias, names: [op.heard] }]);
       return handle(op.input, state, now, { skipName: true });
@@ -516,10 +564,12 @@
     const r = state.records.find((x) => x.id === op.id);
     if (!r) return { reply: '기록을 찾지 못했어요.' };
     if (op.kind === 'done') { change(r, { status: 'done', doneAt: today }, '완료', now); return { reply: `완료로 표시했어요. ${r.text}`, ids: [r.id] }; }
+    if (op.kind === 'delete') { change(r, { status: 'cancelled', prevStatus: r.status }, '삭제', now); return { reply: `휴지통으로 옮겼어요. ${r.text}`, ids: [r.id] }; }
+    if (op.kind === 'restore') { change(r, { status: r.prevStatus && r.prevStatus !== 'cancelled' ? r.prevStatus : 'open' }, '되살리기', now); return { reply: `되살렸어요. ${r.text}`, ids: [r.id] }; }
     if (op.kind === 'cancel') { change(r, { status: 'cancelled' }, '취소', now); return { reply: `취소했어요. ${r.text}`, ids: [r.id] }; }
     if (op.kind === 'move') {
       const patch = {};
-      if (op.date) { patch.date = op.date; patch.guessed = false; }
+      if (op.date) { patch.date = op.date; patch.guessed = false; const type = retype(r, op.date, today); if (type !== r.type) patch.type = type; if (r.options) patch.options = null; }
       if (op.time) patch.time = op.time;
       patch.needs = null; patch.later = false;
       change(r, patch, '일정 변경', now);
@@ -543,7 +593,7 @@
       for (const k of keys) if (k in op.patch && JSON.stringify(op.patch[k]) !== JSON.stringify(r[k])) patch[k] = op.patch[k];
       if (r.type === 'insurance' && Object.keys(patch).length) patch.text = insuranceText(Object.assign({}, r, patch));
       if (r.type !== 'insurance') for (const k of ['text', 'subject']) if (patch[k]) patch[k] = mask(patch[k], state.aliases);
-      if (patch.date !== undefined) patch.guessed = false;
+      if (patch.date !== undefined) { patch.guessed = false; if (r.options) patch.options = null; if (!patch.type && r.type !== 'insurance') { const type = retype(Object.assign({}, r, patch), patch.date, today); if (type !== r.type) patch.type = type; } }
       if (r.type === 'shopping' && patch.text) patch.item = patch.text;
       if (!Object.keys(patch).length) return { reply: '바뀐 것이 없어요.' };
       patch.needs = null;
@@ -637,7 +687,7 @@
     ['혈압', /혈압/], ['혈당', /혈당|당수치/],
     ['통증', /통증|아프|아팠|아파/],
     ['목욕', /목욕|씻겨|씻어/], ['청소', /청소/], ['식사', /식사|밥|반찬/], ['빨래', /빨래|세탁/],
-    ['수술', /수술/], ['면회', /면회/], ['방문', /방문|다녀/],
+    ['수술', /수술/], ['면회', /면회/], ['깁스', /깁스|기브스/], ['상담', /상담/], ['치료', /치료|재활(?!용)/], ['방문', /방문|다녀/],
   ];
   const topicsIn = (t) => TOPICS.filter(([, re]) => re.test(norm(t)));
   function periodOf(text, today, w) {
@@ -699,9 +749,10 @@
       words = tokens(w.rest.replace(/알려|보여|읽어|찾아|줘|줄래|목록|기록|내역|뭐(였지|야)?|언제|며칠|날짜|날|몇\s?번|였지|이지|이야|였어|있었어|있었지|어땠어|어때|했지|했어|했더라|였더라|요즘|\?/g, ' '))
         .filter((t) => (t.length > 1 || /[A-Z]/.test(t)) && !(subject && findSubject(t + ' ', [subject])) && !/^(최근|마지막|지난|이번|올해|그럼|그러면|전부|모두|했|한$|일$|어떻|게$)/.test(t));
     }
+    let strict = false;
     const about = (r) => {
       const t = norm(r.text + ' ' + (r.original || ''));
-      if (topics.length) return topics.some(([, re]) => re.test(t));
+      if (topics.length) return (strict ? topics.every(([, re]) => re.test(t)) : topics.some(([, re]) => re.test(t)));
       return words.length ? words.some((x) => t.includes(x.length > 2 ? x.slice(0, 2) : x)) : true;
     };
     const topicName = topics.length ? topics[0][0] : words.join(' ');
@@ -710,7 +761,9 @@
     if (!subject && !topics.length && !words.length && !period && !/뭐|기록|한\s?일/.test(text)) return { reply: '무엇을 찾을지 한 번 더 말해 주세요. 예: 병원 언제 갔지?' };
 
     const wantFuture = /예약|다음\s?(번|병원|진료|약)|가야|가는\s?(날|게)|갈\s?(날|게|건)|받을|해야|있어\??$/.test(text) && !/갔|간\s?(게|날|적|거)|온\s?(게|날|적|거)|다녀|탔|받았|받은|했|였|었/.test(text);
+    // 여러 낱말을 물으면 모두 든 기록을 먼저 찾는다.
     let found = recs.filter((r) => ofSubject(r) && about(r) && inPeriod(r));
+    if (topics.length > 1) { strict = true; const all = found.filter(about); strict = false; if (all.length) found = all; }
     const effective = (r) => r.date || kstToday(new Date(r.createdAt));
     if (!period) {
       const side = found.filter((r) => (wantFuture ? r.date && r.date >= today : effective(r) <= today));
@@ -741,6 +794,50 @@
     return list(found.slice(0, 8), `${lead}${head}기록 ${found.length}건이에요.`, '');
   }
 
+  // ---------- 한 사람의 한 달 기록 ----------
+  const MONTH_WORD = /(\d{1,2})\s?월(?!\s?\d)|이번\s?달|지난\s?달|저번\s?달|한\s?달/;
+  const OUTPUT = /뽑아|뽑을|뽑아\s?줘|출력|인쇄|pdf|피디에프/i;
+  function isMonthly(t) {
+    if (OUTPUT.test(t)) return /기록|내역|한\s?달|월|달/.test(t);
+    return MONTH_WORD.test(t) && /(기록|내역)/.test(t) && /(보여|알려|정리|볼래|줘|주라)/.test(t) && !topicsIn(t).length;
+  }
+  function monthOf(t, today) {
+    const y = +today.slice(0, 4), mo = +today.slice(5, 7);
+    const ym = (yy, m) => `${yy}-${String(m).padStart(2, '0')}`;
+    if (/이번\s?달/.test(t)) return ym(y, mo);
+    if (/지난\s?달|저번\s?달/.test(t)) return ymd(y, mo - 2, 1).slice(0, 7);
+    const m = t.match(/(\d{1,2})\s?월/);
+    if (!m || +m[1] < 1 || +m[1] > 12) return null;
+    const said = t.match(/(\d{4})\s?년/);
+    const year = said ? +said[1] : /작년/.test(t) ? y - 1 : /내년/.test(t) ? y + 1 : /올해/.test(t) ? y : +m[1] > mo ? y - 1 : y;
+    return ym(year, +m[1]);
+  }
+  const effectiveDate = (r) => r.date || kstToday(new Date(r.createdAt));
+  const monthRecords = (records, who, month) => records.filter((r) => r.status !== 'cancelled' && r.type !== 'insurance' && r.type !== 'shopping' && r.subject === who && effectiveDate(r).startsWith(month))
+    .sort((a, b) => (effectiveDate(a) + (a.time || '')).localeCompare(effectiveDate(b) + (b.time || '')));
+  function category(r) {
+    const t = norm(r.text);
+    if (/(?<![예계절])약(?!속|간)|처방/.test(t)) return '약';
+    if (/병원|진료|검진|상담|치료|깁스|기브스|외래|응급|입원|퇴원|수술|검사|주사/.test(t)) return '병원';
+    if (r.type === 'health') return '증상';
+    if (r.type === 'work') return '업무';
+    return r.type === 'schedule' ? '일정' : '기타';
+  }
+  function monthly(state, who, month) {
+    const title = `${who === '나' ? '내' : who} ${month.slice(0, 4)}년 ${+month.slice(5)}월 기록`;
+    const rows = monthRecords(state.records, who, month);
+    if (!rows.length) return { reply: `${title}은 없어요.` };
+    const lines = rows.map((r) => `· ${label(effectiveDate(r))}${r.time ? ' ' + timeLabel(r.time) : ''} [${category(r)}] ${r.text}${r.date ? '' : ' (날짜 말 안 함, 적은 날)'}`);
+    return { reply: `${title} ${rows.length}건이에요.\n${lines.join('\n')}`, ids: rows.map((r) => r.id), report: { who, month } };
+  }
+  function askReport(state, who, month, today) {
+    if (who && month) return monthly(state, who, month);
+    state.pending = { need: 'report', who, month };
+    if (!who) return { reply: '누구 기록을 볼까요?', choices: ['나', ...state.subjects.filter((x) => x !== '나')].slice(0, 7).map((x) => ({ label: x, op: { kind: 'report', who: x, month } })) };
+    const now = today.slice(0, 7), before = ymd(+today.slice(0, 4), +today.slice(5, 7) - 2, 1).slice(0, 7);
+    return { reply: '몇 월 기록을 볼까요?', choices: [{ label: '이번 달', op: { kind: 'report', who, month: now } }, { label: '지난달', op: { kind: 'report', who, month: before } }] };
+  }
+
   // ---------- 입력 ----------
   const bare = (t) => t.replace(/\s?(이야|예요|이에요|야|요|거|것|꺼|기록)$/, '').trim() + ' ';
   const YES = /^(응|네|넵|예|어|맞아|맞어|맞아요|그래|그렇)/;
@@ -767,6 +864,11 @@
       state.pending = null;
       const next = handle(input, state, now, opts);
       return Object.assign({}, next, { reply: `앞의 말은 들은 그대로 적었어요.\n${next.reply}` });
+    }
+    if (pending && pending.need === 'report') {
+      const who = pending.who || findSubject(bare(text), state.subjects) || (/^(나|내|저)/.test(text) ? '나' : null);
+      const month = pending.month || monthOf(text, today);
+      if (text.length <= 12 && (who !== pending.who || month !== pending.month)) return askReport(state, who, month, today);
     }
     if (pending) {
       const r = state.records.find((x) => x.id === pending.id);
@@ -832,6 +934,11 @@
       }
     }
 
+    if (!insured && isMonthly(rest)) {
+      const who = findSubject(rest, state.subjects) || (/(^|\s)(나|내|내가)(\s|$)/.test(rest) ? '나' : null);
+      return askReport(state, who, monthOf(rest, today), today);
+    }
+
     if (!insured) {
       if (isQuestion(rest)) return answer(state, rest, now);
       const c = command(state, rest, now);
@@ -876,7 +983,8 @@
       }
       if (k.type === 'wish') base.item = shoppingItems(clause.replace(WISH, '사야'), w)[0] || clause;
       if (k.type === 'health') base.symptoms = symptomsOf(clause);
-      if (w.uncertain && base.type !== 'memo') base.needs = 'date';
+      if (w.options) { base.needs = 'date'; base.options = w.options; base.date = null; delete base.guessed; }
+      else if (w.uncertain && base.type !== 'memo') base.needs = 'date';
       if (!base.date && k.type === 'schedule') base.needs = 'date';
       if (k.health && !subject) base.needs = base.needs || 'subject';
       push(base);
@@ -903,7 +1011,9 @@
       state.pending = { id: ask.id, need: ask.needs };
       if (ask.needs === 'date') {
         out.reply += `\n‘${ask.text}’는 언제인가요?`;
-        out.choices = [{ label: '오늘', op: { kind: 'move', id: ask.id, date: today } }, { label: '내일', op: { kind: 'move', id: ask.id, date: addDays(today, 1) } }, { label: '날짜 없이', op: { kind: 'nodate', id: ask.id } }];
+        out.choices = ask.options
+          ? ask.options.map((d) => ({ label: `${d.slice(0, 4)}년 ${label(d)}`, op: { kind: 'move', id: ask.id, date: d } }))
+          : [{ label: '오늘', op: { kind: 'move', id: ask.id, date: today } }, { label: '내일', op: { kind: 'move', id: ask.id, date: addDays(today, 1) } }, { label: '날짜 없이', op: { kind: 'nodate', id: ask.id } }];
       } else {
         out.reply += `\n‘${ask.text}’는 누구 기록인가요?`;
         out.choices = ['나', ...state.subjects.filter((s) => s !== '나')].slice(0, 7).map((s) => ({ label: s, op: { kind: 'subject', id: ask.id, subject: s } }));
@@ -955,5 +1065,5 @@
     return readSettings(JSON.parse(new TextDecoder().decode(plain)));
   }
 
-  return { readSettings, makeLink, readLink, SETTING_KEYS, handle, applyOp, mask, canonical, display, pickAlternative, parseAliases, mergeAliases, parseFixes, applyAliases, similarName, parseWhen, splitClauses, findSubject, dayList, overdue, line, hit, label, timeLabel, kstToday, addDays, koNum, won, parseInsurance, TYPE_NAME };
+  return { readSettings, makeLink, readLink, SETTING_KEYS, monthRecords, category, handle, applyOp, mask, canonical, display, pickAlternative, parseAliases, mergeAliases, parseFixes, applyAliases, similarName, parseWhen, splitClauses, findSubject, dayList, overdue, line, hit, label, timeLabel, kstToday, addDays, koNum, won, parseInsurance, TYPE_NAME };
 });

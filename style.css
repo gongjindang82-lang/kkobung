@@ -44,6 +44,9 @@ input[type=checkbox]{width:26px;height:26px;vertical-align:-5px}
 .big{display:block;width:100%;margin-top:10px;font-size:24px}
 .small{display:block;margin:14px auto 0;min-height:48px;font-size:18px;border-color:var(--line)}
 .back{margin-top:8px}
+button.danger{border-color:#8a2f1d;color:#8a2f1d}
+.confirm{flex:1 1 100%;white-space:pre-line}
+#linkpaste{font-size:14px}
 #tabs{display:grid;grid-template-columns:repeat(2,1fr);gap:8px;margin:12px 0}
 #tabs button[aria-pressed=true]{background:var(--main);color:#fff}
 #flash{white-space:pre-line;background:var(--card);border:2px solid var(--main);border-radius:12px;padding:10px 12px}

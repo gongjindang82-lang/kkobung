@@ -1,4 +1,5 @@
 {
+  "launch_handler": { "client_mode": ["navigate-existing", "auto"] },
  "name": "엄마의 꼬붕 — For Mom",
  "short_name": "엄마의 꼬붕",
  "lang": "ko",

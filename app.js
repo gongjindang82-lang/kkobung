@@ -124,7 +124,6 @@
     }
     box.append(
       button('고친 것 저장', () => { const p = patch(); if (!p) return show({ reply: '보장 줄은 ‘항목 금액’으로 적어 주세요. 예: 암 진단비 3,000만원' }); run({ kind: 'edit', id: r.id, patch: p }); }),
-      button(r.status === 'cancelled' ? '되살리기' : '지우기', () => run({ kind: 'edit', id: r.id, patch: { status: r.status === 'cancelled' ? 'open' : 'cancelled' } })),
       button('닫기', () => box.remove()),
     );
     li.append(box);
@@ -144,13 +143,23 @@
     }
     if (view === 'allview') renderAll(t);
     if (view === 'family') {
-      fill('all', state.records.slice().reverse().slice(0, 300).map((r) => {
-        const li = item(`${described(r, t)}${r.type !== 'insurance' && r.subject ? ' [' + r.subject + ']' : ''}${r.history.length ? ` · 수정 ${r.history.length}회` : ''}`);
-        li.append(button('고치기', () => { if (!li.querySelector('.edit')) editor(r, li); }));
+      const summary = (r) => `${described(r, t)}${r.type !== 'insurance' && r.subject && !r.text.startsWith(r.subject) ? ' [' + r.subject + ']' : ''}`;
+      fill('all', state.records.filter((r) => r.status !== 'cancelled').reverse().slice(0, 300).map((r) => {
+        const li = item(`${summary(r)}${r.history.length ? ` · 수정 ${r.history.length}회` : ''}`);
+        const remove = button('삭제하기', () => {
+          if (li.querySelector('.confirm')) return;
+          const who = r.type === 'insurance' ? r.insured : r.subject;
+          const box = el('div', `삭제할까요?\n대상: ${who === '나' ? '나' : who || '없음'}\n내용: ${r.text}\n날짜: ${r.date ? r.date.slice(0, 4) + '년 ' + Core.label(r.date) : '없음'}\n휴지통에서 되살릴 수 있어요.`, 'confirm');
+          box.append(button('네, 삭제', () => run({ kind: 'delete', id: r.id })), button('취소', () => box.remove()));
+          li.append(box);
+        });
+        remove.className = 'danger';
+        li.append(button('고치기', () => { if (!li.querySelector('.edit')) editor(r, li); }), remove);
         return li;
       }), '아직 없어요.');
+      fill('trash', state.records.filter((r) => r.status === 'cancelled').reverse().map((r) => item(summary(r), [['되살리기', () => run({ kind: 'restore', id: r.id })]])), '비어 있어요.');
       const who = $('pdfwho').value;
-      $('pdfwho').replaceChildren(...['전체', ...state.subjects].map((s) => new Option(s, s)));
+      $('pdfwho').replaceChildren(...['전체', '나', ...state.subjects.filter((s) => s !== '나')].map((s) => new Option(s, s)));
       if (who) $('pdfwho').value = who;
     }
   }
@@ -176,6 +185,8 @@
     $('flash').textContent = out.reply;
     $('answer').hidden = false;
     $('reply').textContent = out.reply;
+    $('reportpdf').hidden = !out.report;
+    $('reportpdf').onclick = out.report ? () => printMonth(out.report.who, out.report.month) : null;
     $('choices').replaceChildren(...(out.choices || []).map((c) => { const b = document.createElement('button'); b.type = 'button'; b.textContent = c.label; b.onclick = () => run(c.op); return b; }));
   }
   const note = (t) => { $('micnote').textContent = t; };
@@ -210,7 +221,15 @@
       const box = el('small', r.date ? `${r.date.slice(0, 4) === t.slice(0, 4) ? '' : r.date.slice(0, 4) + '년 '}${Core.label(r.date)}${r.guessed ? ' (날짜 말 안 해서 오늘)' : ''} ` : '날짜 없음 ');
       if (readonly) { li.append(box); return li; }
       const input = el('input'); input.type = 'date'; input.value = r.date || ''; input.setAttribute('aria-label', '날짜 고치기');
-      input.onchange = () => { r.date = input.value || null; r.guessed = false; if (r.needs === 'date' && r.date) { r.needs = null; if (draft.next.pending && draft.next.pending.id === r.id) draft.next.pending = null; draft.out = { reply: '', choices: [] }; } drawDraft(); };
+      input.onchange = () => {
+        if (!input.value) { r.date = null; return drawDraft(); }
+        const kept = r.history.length;
+        Core.applyOp(draft.next, { kind: 'move', id: r.id, date: input.value }, new Date());
+        if (isNew) r.history.length = kept;
+        if (draft.next.pending && draft.next.pending.id === r.id) draft.next.pending = null;
+        draft.out = { reply: '', choices: [] };
+        drawDraft();
+      };
       box.append(input); li.append(box);
     }
     return li;
@@ -234,7 +253,7 @@
   // 해석 결과를 보고: 기록이 그대로면 바로 답하고, 달라지면 확인을 받는다.
   async function settle(work, out, byVoice) {
     if (!changed(work).length) {
-      adopt(work); show(out); speakIf(byVoice, out.reply);
+      adopt(work); show(out); speakIf(byVoice, out.report ? out.reply.split('\n')[0] : out.reply);
       try { await save(); } catch (e) { show({ reply: '저장하지 못했어요. 휴대폰 저장 공간을 확인해 주세요.' }); }
       render(); return;
     }
@@ -247,6 +266,8 @@
   async function commit(byVoice) {
     if (!draft) return;
     const d = draft, rows = changed(d.next);
+    // 연도가 갈리는 날짜는 고르기 전에는 저장하지 않는다.
+    if (rows.some((r) => r.options)) return note('날짜를 먼저 골라 주세요.');
     closeDraft();
     const before = copy(state);
     for (const r of rows) { const i = state.records.findIndex((x) => x.id === r.id); if (i < 0) state.records.push(r); else state.records[i] = r; }
@@ -508,17 +529,20 @@
     download('꼬붕_예약.ics', 'text/calendar', ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//kkobung//KR', ...ev, 'END:VCALENDAR'].join('\r\n'));
   };
   function buildPrint(who, month) {
-    const rows = state.records.filter((r) => r.status !== 'cancelled' && r.date && r.date.startsWith(month) && (who === '전체' || r.subject === who) && r.type !== 'shopping')
-      .sort((a, b) => (a.date + (a.time || '')).localeCompare(b.date + (b.time || '')));
+    const when = (r) => r.date || Core.kstToday(new Date(r.createdAt));
+    const rows = who === '전체'
+      ? state.records.filter((r) => r.status !== 'cancelled' && r.type !== 'shopping' && r.type !== 'insurance' && when(r).startsWith(month)).sort((a, b) => (when(a) + (a.time || '')).localeCompare(when(b) + (b.time || '')))
+      : Core.monthRecords(state.records, who, month);
     const el = (tag, text) => { const n = document.createElement(tag); if (text) n.textContent = text; return n; };
     const table = el('table');
     const head = el('tr'); ['날짜', '시간', '대상', '구분', '내용'].forEach((h) => head.append(el('th', h))); table.append(head);
-    rows.forEach((r) => { const tr = el('tr'); [Core.label(r.date), Core.timeLabel(r.time), r.subject || '', Core.TYPE_NAME[r.type], r.text + (r.status === 'done' ? ' (완료)' : '')].forEach((v) => tr.append(el('td', v))); table.append(tr); });
+    rows.forEach((r) => { const tr = el('tr'); [Core.label(when(r)) + (r.date ? '' : ' (적은 날)'), Core.timeLabel(r.time), Core.mask(r.subject || '', state.aliases), Core.category(r), Core.mask(r.text, state.aliases) + (r.status === 'done' ? ' (완료)' : '')].forEach((v) => tr.append(el('td', v))); table.append(tr); });
     $('print').replaceChildren(el('h2', `${month} ${who} 기록 (${rows.length}건)`), table);
     return rows.length;
   }
   $('pdfmonth').value = today().slice(0, 7);
-  $('pdf').onclick = () => { if (!buildPrint($('pdfwho').value, $('pdfmonth').value)) return show({ reply: '그 달에는 기록이 없어요.' }); window.print(); };
+  const printMonth = (who, month) => { if (!buildPrint(who, month)) return show({ reply: '그 달에는 기록이 없어요.' }); window.print(); };
+  $('pdf').onclick = () => printMonth($('pdfwho').value, $('pdfmonth').value);
 
   // ---------- 설치·저장 공간 ----------
   let deferred = null;
@@ -609,8 +633,10 @@
   const setupClose = () => { fromLink = null; $('setup').hidden = true; };
   async function openSetup(hash) {
     if (!hash) return;
-    if (view !== 'home') open('home');
+    if (view !== 'home') { history.replaceState({ view: 'home' }, '', location.pathname); open('home'); }
     $('setup').hidden = false;
+    $('setupok').hidden = false; $('setupok').textContent = '적용하기'; $('setupno').hidden = false;
+    $('setupok').onclick = applyLink;
     if (inApp) {
       $('setupmsg').textContent = '카카오톡 안에서는 저장이 따로 돼요.\nChrome에서 열어 주세요.';
       $('setupok').textContent = 'Chrome에서 열기';
@@ -619,17 +645,33 @@
     }
     try {
       fromLink = await Core.readLink(hash);
-      $('setupmsg').textContent = `가족이 보낸 설정이에요.\n이름 ${fromLink.aliases.length}명을 알아들을 수 있게 해요.\n적어 둔 것은 지우지 않아요.`;
-      $('setupok').hidden = false;
+      const mine = new Map(state.aliases.flatMap((a) => a.names.map((n) => [n, a.alias])));
+      const already = fromLink.aliases.every((a) => a.names.every((n) => mine.get(n) === a.alias));
+      $('setupmsg').textContent = `가족이 보낸 설정이에요.\n${already ? `이미 적용돼 있어요. 지금 별칭 ${state.aliases.length}명.` : `별칭 ${fromLink.aliases.length}명을 알아들을 수 있게 해요. 지금은 ${state.aliases.length}명.`}\n적어 둔 것은 지우지 않아요.`;
     } catch (e) { $('setupmsg').textContent = '설정 링크가 잘렸거나 맞지 않아요. 가족에게 다시 보내 달라고 해 주세요.'; $('setupok').hidden = true; }
   }
-  $('setupok').onclick = async () => {
+  async function applyLink() {
     if (!fromLink) return;
     const data = fromLink;
-    setupClose();
-    await applySettings(data);
-    show({ reply: '설정이 끝났어요. 이제 마이크를 누르고 말씀하세요.' });
+    fromLink = null;
+    try { await applySettings(data); } catch (e) { $('setupmsg').textContent = '저장하지 못했어요. 휴대폰 저장 공간을 확인해 주세요.'; return; }
+    $('setupmsg').textContent = `별칭 ${state.aliases.length}명 적용 완료!\n이제 마이크를 누르고 말씀하세요.`;
+    $('setupok').textContent = '확인';
+    $('setupok').onclick = setupClose;
+    $('setupno').hidden = true;
+  }
+  $('linkopen').onclick = () => {
+    const m = $('linkpaste').value.match(/#setup=1\.[\w-]+\.[\w-]+/);
+    if (!m) return show({ reply: '설정 링크가 아니에요. 링크 전체를 붙여넣어 주세요.' });
+    $('linkpaste').value = '';
+    openSetup(m[0]);
   };
+  // 설치한 앱이 링크를 받아 열리는 휴대폰
+  if (window.launchQueue) window.launchQueue.setConsumer((params) => {
+    const url = params && params.targetURL;
+    const i = url ? url.indexOf('#setup=') : -1;
+    if (i >= 0 && !fromLink) openSetup(url.slice(i));
+  });
   $('setupno').onclick = setupClose;
   addEventListener('hashchange', () => { if (!location.hash.startsWith('#setup=')) return; const h = location.hash; if (!inApp) history.replaceState(history.state, '', location.pathname + location.search); openSetup(h); });
 
