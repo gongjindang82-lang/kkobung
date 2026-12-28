@@ -6,7 +6,7 @@
   'use strict';
 
   const WD = ['일', '월', '화', '수', '목', '금', '토'];
-  const TYPE_NAME = { schedule: '일정', work: '업무일지', health: '건강 기록', shopping: '장보기', wish: '구매 예정', todo: '할 일', important: '중요 알림', memo: '메모' };
+  const TYPE_NAME = { schedule: '일정', work: '업무일지', health: '건강 기록', shopping: '장보기', wish: '구매 예정', todo: '할 일', important: '중요 알림', insurance: '보험', memo: '메모' };
 
   // ---------- 날짜 (한국시간) ----------
   const kstToday = (now) => new Date(now.getTime() + 9 * 3600e3).toISOString().slice(0, 10);
@@ -79,11 +79,13 @@
 
   // ---------- 대상자(별칭) ----------
   const NOT_NAME = /^(날|글|솜|마음|아저|아가|선생|사장|손|부모|기사|아드|따|고객|어|할머|할아버|간호사|의사|원장|팀장|과장|스)$/;
+  const TAIL = '(?=$|\\s|님|씨|어르신|할머니|할아버지|가|는|은|이|을|를|한테|에게|랑|의|도|네|댁|께|,)';
+  const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   function findSubject(text, known) {
-    for (const s of known || []) if (new RegExp(`(^|\\s)${s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?=$|\\s|님|씨|어르신|가|는|이|을|를|한테|에게|랑|의|도|네|댁|,)`).test(text)) return s;
+    for (const s of known || []) if (new RegExp(`(^|\\s)${esc(s)}${TAIL}`).test(text)) return s;
     let m = text.match(/(?:^|\s)([A-Z])(?=$|\s|님|씨|어르신|할머니|할아버지|가|는|이|한테|랑|의|,)/);
     if (m) return m[1];
-    m = text.match(/(?:^|\s)(에이치|에이|에프|제이|케이)\s?(?=님|씨|어르신|할머니|할아버지|가\s|는\s|한테|랑\s|\s)/);
+    m = text.match(/(?:^|\s)(에이치|에이|에프|제이|케이)\s?(?=님|씨|어르신|할머니|할아버지|가\s|는\s|한테|랑\s|\s|$)/);
     if (m) return { 에이: 'A', 에프: 'F', 에이치: 'H', 제이: 'J', 케이: 'K' }[m[1]];
     m = text.match(/([가-힣]{1,4})\s?(어르신|할머니|할아버지)/);
     if (m) return m[1] + ' ' + m[2];
@@ -93,8 +95,7 @@
   }
 
   // ---------- 실명 → 별칭 ----------
-  // 대응표는 휴대폰 안에만 저장된다. 저장·검색 전에 실명을 별칭으로 바꾼다.
-  const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  // 대응표는 휴대폰 안에만 저장된다. 보험 기록을 뺀 모든 기록은 저장·검색 전에 실명을 별칭으로 바꾼다.
   const spaced = (name) => Array.from(name.replace(/\s/g, '')).map(esc).join('\\s?');
   // 한 줄에 '이름/다른이름=별칭' (→ 도 가능). 잘못된 줄은 버리지 않고 알려 준다.
   function parseAliases(text) {
@@ -108,14 +109,61 @@
     }
     return { list, bad };
   }
+  // 가져온 설정의 별칭을 기존 것에 합친다. 기존 항목은 지우지 않는다.
+  function mergeAliases(base, add) {
+    const out = (base || []).map((a) => ({ alias: a.alias, names: a.names.slice() }));
+    for (const a of add || []) {
+      for (const o of out) if (o.alias !== a.alias) o.names = o.names.filter((n) => !a.names.includes(n));
+      const hit = out.find((o) => o.alias === a.alias);
+      if (hit) hit.names = [...new Set(hit.names.concat(a.names))];
+      else out.push({ alias: a.alias, names: a.names.slice() });
+    }
+    return out.filter((a) => a.names.length);
+  }
+  function replaceNames(text, pairs) {
+    pairs.sort((x, y) => y[0].length - x[0].length);
+    // 이름 앞이 한글이 아닐 때만 바꾼다(낱말 속 우연한 일치 방지).
+    return pairs.reduce((t, [n, to]) => t.replace(new RegExp('(^|[^가-힣])' + spaced(n), 'g'), (_m, pre) => pre + to), text);
+  }
   function mask(text, aliases) {
     if (!aliases || !aliases.length || typeof text !== 'string') return text;
     const pairs = [];
     aliases.forEach((a) => a.names.forEach((n) => pairs.push([n, a.alias])));
-    pairs.sort((x, y) => y[0].length - x[0].length);
-    // 이름 앞이 한글이 아닐 때만 바꾼다(낱말 속 우연한 일치 방지).
-    return pairs.reduce((t, [n, al]) => t.replace(new RegExp('(^|[^가-힣])' + spaced(n), 'g'), (_m, pre) => pre + al), text);
+    return replaceNames(text, pairs);
   }
+  // 보험 기록용: 잘못 들린 이름만 대표 이름(첫 번째)으로 바로잡고 실명은 그대로 둔다.
+  function canonical(text, aliases) {
+    const pairs = [];
+    (aliases || []).forEach((a) => a.names.slice(1).forEach((n) => { if (!a.names[0].includes(n)) pairs.push([n, a.names[0]]); }));
+    return replaceNames(text, pairs);
+  }
+  // 직접 정한 말 바꿈(잘못 들리는 낱말 → 바른 낱말)
+  const applyFixes = (text, fixes) => (fixes || []).reduce((t, f) => t.split(f.from).join(f.to), text);
+  function parseFixes(text) {
+    const list = [], bad = [];
+    for (const raw of String(text || '').split(/\n|,/)) {
+      if (!raw.trim()) continue;
+      const m = raw.trim().match(/^(.+?)\s*(?:=|→|->)\s*(.+)$/);
+      if (m && m[1].trim().length > 1 && m[1].trim() !== m[2].trim()) list.push({ from: m[1].trim(), to: m[2].trim() }); else bad.push(raw.trim());
+    }
+    return { list, bad };
+  }
+
+  // 등록한 이름과 한 글자만 다른 이름이 들리면 임의로 연결하지 않고 물어본다.
+  function similarName(text, aliases) {
+    const names = [];
+    (aliases || []).forEach((a) => a.names.forEach((n) => names.push({ n: n.replace(/\s/g, ''), alias: a.alias })));
+    for (const word of text.split(/\s+/)) {
+      const bare = word.replace(/[.,!?]/g, '').replace(/(님|씨|어르신|할머니|할아버지|이가|한테|에게|께서|가|는|은|이|을|를|랑|의|도|네)$/, '');
+      for (const w of [word, bare]) {
+        if (!/^[가-힣]{3}$/.test(w) || names.some((x) => x.n === w)) continue;
+        const hit = names.find((x) => x.n.length === 3 && x.n[0] === w[0] && Array.from(x.n).filter((c, i) => c !== w[i]).length === 1);
+        if (hit) return { heard: w, name: hit.n, alias: hit.alias };
+      }
+    }
+    return null;
+  }
+
   // 이미 저장된 기록에도 적용. 바뀐 건수를 돌려준다. old 는 이전 대응표(별칭 변경 반영용).
   function applyAliases(state, old) {
     const aliases = state.aliases || [];
@@ -126,16 +174,20 @@
     }
     const fix = (s) => {
       if (typeof s !== 'string') return s;
-      for (const [from, to] of renames) s = s.replace(new RegExp('(^|\\s)' + esc(from) + '(?=$|\\s|님|씨|어르신|할머니|할아버지|가|는|이|을|를|한테|에게|랑|의|도|네|댁|,)', 'g'), (_m, pre) => pre + to);
+      for (const [from, to] of renames) s = s.replace(new RegExp('(^|\\s)' + esc(from) + TAIL, 'g'), (_m, pre) => pre + to);
       return mask(s, aliases);
     };
+    const known = aliases.map((a) => a.alias);
     let changed = 0;
     for (const r of state.records) {
+      if (r.type === 'insurance') continue;
       const before = JSON.stringify(r);
       for (const k of ['text', 'original', 'item', 'subject']) if (r[k]) r[k] = fix(r[k]);
       if (r.symptoms) r.symptoms = r.symptoms.map(fix);
       for (const a of aliases) if (r.subject === a.alias + '님' || r.subject === a.alias + '씨') r.subject = a.alias;
       for (const h of r.history || []) for (const k of Object.keys(h.before || {})) h.before[k] = fix(h.before[k]);
+      // 문장에 그 사람이 적혀 있는데 대상이 비어 있던 기록은 연결해 준다.
+      if (!r.subject && r.type !== 'shopping' && JSON.stringify(r) !== before) r.subject = known.find((k) => findSubject(r.text, [k]) === k) || r.subject;
       if (JSON.stringify(r) !== before) changed++;
     }
     state.subjects = [...new Set((state.subjects || []).map(fix).map((x) => (aliases.find((a) => x === a.alias + '님' || x === a.alias + '씨') || {}).alias || x))];
@@ -152,14 +204,14 @@
   }
 
   // ---------- 분류 ----------
-  const HEALTH = /병원|입원|퇴원|처방|진료|검진|약\s?(을\s?)?(타|탔|받|수령)|약국|아프|아팠|아파|열이|열\s?나|기침|통증|어지러|어지럽|설사|구토|토했|두통|혈압|혈당|감기|증상|넘어지|넘어졌/;
+  const HEALTH = /병원|입원|퇴원|처방|진료|검진|외래|응급|약\s?(을\s?)?(타|탔|받|수령|지어|지었)|약국|아프|아팠|아파|열이|열\s?나|고열|발열|기침|통증|어지러|어지럽|설사|구토|토했|두통|혈압|혈당|감기|증상|증세|발작|경련|쓰러|기절|낙상|넘어지|넘어졌|숨\s?(이\s?)?(차|찼|가빠|가쁘)|잠을?\s?못\s?(자|잤|주무)|다쳤|다치|골절|수술/;
   const SHOP = /사야|사\s?와야|살\s?(것|거)|장\s?봐야|떨어졌|떨어져|다\s?먹었/;
   const WISH = /사려고|살까|사고\s?싶|살\s?(예정|생각)|장만|바꿔야\s?(겠|할)/;
   const WORK = /근무|업무|일지|청소해|도와\s?드|드렸|서비스|출근|퇴근|케어|목욕|식사\s?(도|수발|챙)|말벗|방문했/;
   const APPT = /예약|약속|진료|만나|모임|회의|방문|검진|면회|행사|교육/;
   const TODO = /해야|해야지|하기$|할\s?일|전화|연락|보내|내야|가야|챙겨야|야\s?(해|돼|지|겠)/;
   const IMPORTANT = /잊지|꼭\s|^꼭|중요|기억해|알려\s?줘/;
-  const symptomsOf = (t) => (t.match(/열|기침|통증|어지러움|어지러|어지럽|설사|구토|두통|감기|콧물|몸살|가래|부었|넘어졌|[가-힣]+(?:가|이)\s?아(?:프|팠|파)[가-힣]*/g) || []);
+  const symptomsOf = (t) => (t.match(/열|기침|통증|어지러움|어지러|어지럽|설사|구토|두통|감기|콧물|몸살|가래|부었|넘어졌|발작|경련|쓰러|기절|[가-힣]+(?:가|이)\s?아(?:프|팠|파)[가-힣]*/g) || []);
 
   function shoppingItems(clause, w) {
     let head = w.rest.split(/사야|사\s?와야|살\s?(?:것|거)|장\s?봐야|떨어졌|떨어져|다\s?먹었/)[0];
@@ -197,13 +249,14 @@
   // ---------- 기록 ----------
   let seq = 0;
   const newId = (now) => now.getTime().toString(36) + '-' + (seq++).toString(36) + Math.random().toString(36).slice(2, 6);
-  const norm = (s) => s.replace(/[\s.,!?]/g, '');
+  const norm = (s) => String(s || '').replace(/[\s.,!?]/g, '');
   function change(rec, patch, action, now) {
     const before = {};
     for (const k of Object.keys(patch)) before[k] = rec[k];
     rec.history.push({ at: now.toISOString(), action, before });
     Object.assign(rec, patch);
   }
+  const newRecord = (now, fields) => Object.assign({ id: newId(now), createdAt: now.toISOString(), history: [], status: 'open', date: null, time: null, subject: null, needs: null }, fields);
   function line(r, today) {
     const bits = [];
     if (r.date) {
@@ -213,6 +266,215 @@
     if (r.time) bits.push(timeLabel(r.time));
     const state = r.status === 'done' ? ' (완료)' : r.status === 'cancelled' ? ' (취소)' : '';
     return `${bits.join(' ')}${bits.length ? ' · ' : ''}${r.text}${state}`;
+  }
+  // 검색 답에 쓰는 줄: 누구 것인지와, 날짜를 말하지 않은 기록은 적은 날을 함께 보여 준다.
+  function hit(r, today) {
+    const who = r.subject && !findSubject(r.text, [r.subject]) ? ` [${r.subject}]` : '';
+    const wrote = r.createdAt ? label(kstToday(new Date(r.createdAt))) : '';
+    const note = !r.date && /health|work|memo/.test(r.type) ? ` (날짜 말 안 함 · ${wrote}에 적음)` : r.guessed ? ' (날짜 말 안 해서 적은 날)' : '';
+    return line(r, today) + who + note;
+  }
+
+  // ---------- 보험 ----------
+  // 보험 기록만 실명을 그대로 쓴다. 말한 사실만 저장하고 지급 여부는 판단하지 않는다.
+  const INS_WORD = /보험|진단비|진단금|특약|담보|보장/;
+  const KDIGIT = { 일: 1, 한: 1, 이: 2, 두: 2, 삼: 3, 세: 3, 사: 4, 네: 4, 오: 5, 육: 6, 칠: 7, 팔: 8, 구: 9 };
+  const AMOUNT = /(?:(?:\d[\d,]*(?:\.\d+)?|[일이삼사오육칠팔구한두세네])?\s?[십백천]?\s?[만억]\s?)+(?:(?:\d[\d,]*|[일이삼사오육칠팔구])?\s?[십백천]\s?)*(?:원)?|\d[\d,]*\s?원/g;
+  function koNum(s) {
+    let total = 0, section = 0, num = 0;
+    for (const t of s.replace(/[,\s원]/g, '').match(/\d+(?:\.\d+)?|./g) || []) {
+      if (/\d/.test(t)) num = +t;
+      else if (KDIGIT[t]) num = KDIGIT[t];
+      else if (t === '십' || t === '백' || t === '천') { section += (num || 1) * { 십: 10, 백: 100, 천: 1000 }[t]; num = 0; }
+      else if (t === '만') { total += ((section + num) || 1) * 1e4; section = num = 0; }
+      else if (t === '억') { total = (total + ((section + num) || 1)) * 1e8; section = num = 0; }
+    }
+    return Math.round(total + section + num);
+  }
+  function won(n) {
+    const eok = Math.floor(n / 1e8), man = Math.floor((n % 1e8) / 1e4), rest = n % 1e4, p = [];
+    if (eok) p.push(`${eok}억`);
+    if (man) p.push(`${man.toLocaleString('en-US')}만`);
+    if (rest || !p.length) p.push(rest.toLocaleString('en-US'));
+    return p.join(' ') + '원';
+  }
+  const COMPANY = /(?:[가-힣A-Za-z]{1,6}\s?(?:생명|화재|해상|손해보험|손보|라이프)|DB\s?손해|KB\s?손해|메리츠|흥국|라이나|AIA|AXA|우체국|농협|새마을금고|신협|수협)/;
+  const PRODUCT = /(?:(?:혈관|암|건강|실비|실손|종신|운전자|치아|치매|간병|어린이|연금|상해|질병|심장|뇌|화재|자동차|여행|수술비|통합|정기|변액|저축)\s?)+보험/;
+  const coverKey = (name) => norm(name).replace(/(진단비|진단금|보장|특약|담보|금액)/g, '') || norm(name);
+  const isAmountSaid = (t) => (t.match(AMOUNT) || []).some((a) => /원|만|억/.test(a));
+  function isInsuranceStatement(t) {
+    if (!INS_WORD.test(t)) return false;
+    if (/내야|납부해야|전화|연락|갱신해야|가야|해야/.test(t) && !/진단비|특약|담보|가입했|보장/.test(t)) return false;
+    return isAmountSaid(t) || /가입|들었|들어\s?(있|놨|놓)/.test(t);
+  }
+  const NOT_PERSON = /^(오늘|내일|어제|이번|지난|우리|보험|보장|가입|진단|그리고|월|매달|다달이|새로|추가|금액|보험료|보험사|가입자|피보험자|계약자|특약|담보)/;
+  function personIn(word) {
+    const w = String(word || '').replace(/[.,!?]/g, '').replace(/(씨|님)?(의|은|는|이|가|도|을|를|앞으로)?$/, '');
+    if (w === '나' || w === '내') return '나';
+    return /^[가-힣]{2,4}$/.test(w) && !NOT_PERSON.test(w) && !COMPANY.test(w) && !/보험|진단|암|뇌|심장|원$/.test(w) ? w : null;
+  }
+  function parseInsurance(text, now) {
+    const company = (text.match(COMPANY) || [''])[0].trim() || null;
+    const product = (text.replace(company || '\u0000', ' ').match(PRODUCT) || [''])[0].replace(/\s/g, '') || null;
+    const role = (re) => { const m = text.match(re); return m ? personIn(m[1]) : null; };
+    let insured = role(/피보험자(?:는|가|은|이)?\s*([가-힣]+)/);
+    let holder = role(/(?:^|[^피])(?:보험\s?)?(?:가입자|계약자)(?:는|가|은|이)?\s*([가-힣]+)/);
+    if (!insured) {
+      const lead = personIn(text.split(/\s+/)[0]);
+      if (lead) insured = lead;
+      else if (holder) insured = null;
+      else if (/(^|\s)(나|내|내가|나는)(\s|$)/.test(text)) insured = '나';
+    }
+    let joined = null;
+    const jm = text.match(/(\d{4})\s?년(?:\s?(\d{1,2})\s?월)?(?:\s?(\d{1,2})\s?일)?(?=[^,]{0,8}(?:가입|들었|에))/) || text.match(/(?:작년|재작년|올해)(?:\s?(\d{1,2})\s?월)?/);
+    if (jm) {
+      const y = +kstToday(now).slice(0, 4);
+      joined = /^\d{4}/.test(jm[0]) ? jm[0].replace(/\s+/g, ' ').trim() : `${jm[0].startsWith('재작년') ? y - 2 : jm[0].startsWith('작년') ? y - 1 : y}년${jm[1] ? ' ' + jm[1] + '월' : ''}`;
+    }
+    const coverages = [];
+    let premium = null, from = 0;
+    for (const m of text.matchAll(AMOUNT)) {
+      if (!/원|만|억/.test(m[0])) continue;
+      const amount = koNum(m[0]);
+      let seg = text.slice(from, m.index);
+      from = m.index + m[0].length;
+      if (/보험료|매달|매월|다달이|한\s?달|(^|\s)월\s*$/.test(seg)) { premium = amount; continue; }
+      for (const cut of [company, insured && insured !== '나' ? insured : null, holder]) if (cut) seg = seg.split(cut).join(' ');
+      seg = seg.replace(PRODUCT, ' ').replace(/\d{4}\s?년(\s?\d{1,2}\s?월)?(\s?\d{1,2}\s?일)?(에)?|(작년|재작년|올해)(\s?\d{1,2}\s?월)?(에)?/g, ' ')
+        .replace(/(피보험자|가입자|계약자)(는|가|은|이)?/g, ' ')
+        .replace(/(^|\s)(씨|님|의|은|는|이|가|에|도|을|를|나|내|내가|나는|우리)(?=\s|$)/g, ' ')
+        .replace(/가입(했고|했어|했는데|한|해)?|들어\s?(있고|있어|놨고|놨어|놓았고)|들었(고|어)|있(고|어|는데)|그리고|하고|이랑|랑|짜리|추가(로)?|바꿔\s?줘|바꿔|수정|변경|정정|으로|로\s|이고|이며|이야|예요|이에요|보험$/g, ' ')
+        .replace(/[.,]/g, ' ').replace(/\s+/g, ' ').trim()
+        .replace(/(은|는|이|가|도|을|를)$/, '').trim();
+      coverages.push({ name: seg || '보장금액', amount });
+    }
+    return { company, product, insured, holder, joined, premium, coverages };
+  }
+  function insuranceText(r) {
+    const head = [r.insured ? (r.insured === '나' ? '내' : r.insured) : '누구 것인지 모르는', r.company || '', r.product || '보험'].filter(Boolean).join(' ');
+    const bits = r.coverages.map((c) => `${c.name} ${won(c.amount)}`);
+    if (r.premium) bits.push(`보험료 ${won(r.premium)}`);
+    if (r.joined) bits.push(`${r.joined} 가입`);
+    if (r.holder && r.holder !== r.insured) bits.push(`가입자 ${r.holder}`);
+    return bits.length ? `${head}: ${bits.join(', ')}` : head;
+  }
+  const liveIns = (state) => state.records.filter((r) => r.type === 'insurance' && r.status === 'open');
+  const sameIns = (a, b) => a.insured === b.insured && norm(a.company) === norm(b.company) && norm(a.product) === norm(b.product);
+  const COVER_WORDS = ['뇌혈관', '뇌출혈', '뇌졸중', '뇌경색', '허혈', '심근경색', '심장', '혈관', '유사암', '소액암', '암', '수술', '입원', '사망', '골절', '치매', '간병', '상해', '후유장해', '뇌'];
+  function namesInInsurance(state) {
+    return [...new Set(state.records.filter((r) => r.type === 'insurance').flatMap((r) => [r.insured, r.holder]).filter((n) => n && n !== '나'))];
+  }
+  const insuredAsked = (state, text) => namesInInsurance(state).find((n) => text.includes(n)) || (/(^|\s)(나|내|내가|나는)(\s|$)/.test(text) ? '나' : null);
+
+  function addInsurance(state, text, now) {
+    const p = parseInsurance(text, now);
+    const known = insuredAsked(state, text);
+    if (known) p.insured = known;
+    const edit = /바꿔|수정|변경|정정/.test(text);
+    let pool = liveIns(state).filter((r) => p.insured && r.insured === p.insured);
+    if (p.company) pool = pool.filter((r) => norm(r.company) === norm(p.company));
+    if (p.product) pool = pool.filter((r) => norm(r.product) === norm(p.product));
+    state.context = { kind: 'insurance', name: p.insured };
+
+    if (edit) {
+      const c = p.coverages[0];
+      const found = c ? pool.flatMap((r) => r.coverages.filter((x) => coverKey(x.name) === coverKey(c.name)).map(() => r)) : [];
+      if (!found.length) return { reply: '고칠 보험 항목을 찾지 못했어요. 이름과 항목을 함께 말해 주세요.' };
+      const make = (r) => ({ kind: 'cover', id: r.id, name: c.name, amount: c.amount });
+      if (found.length === 1) return applyOp(state, make(found[0]), now);
+      return { reply: '어느 보험을 고칠까요?', choices: found.slice(0, 4).map((r) => ({ label: r.text, op: make(r) })) };
+    }
+
+    const existing = liveIns(state).find((r) => sameIns(r, p));
+    if (existing) {
+      const fresh = [], clash = [];
+      for (const c of p.coverages) {
+        const old = existing.coverages.find((x) => coverKey(x.name) === coverKey(c.name));
+        if (!old) fresh.push(c); else if (old.amount !== c.amount) clash.push([old, c]);
+      }
+      const patch = {};
+      if (fresh.length) patch.coverages = existing.coverages.concat(fresh);
+      for (const k of ['joined', 'premium', 'holder']) if (p[k] && !existing[k]) patch[k] = p[k];
+      if (Object.keys(patch).length) {
+        patch.text = insuranceText(Object.assign({}, existing, patch));
+        change(existing, patch, '보험 내용 추가', now);
+        state.lastIds = [existing.id];
+      }
+      if (clash.length) {
+        const [old, c] = clash[0];
+        return {
+          reply: `${old.name}이(가) 전에는 ${won(old.amount)}이었는데 ${won(c.amount)}으로 들었어요. 바꿀까요?`,
+          choices: [{ label: `${won(c.amount)}으로 바꾸기`, op: { kind: 'cover', id: existing.id, name: c.name, amount: c.amount } }, { label: '그대로 두기', op: { kind: 'noop' } }],
+          ids: [existing.id],
+        };
+      }
+      return Object.keys(patch).length ? { reply: `같은 보험에 더 적었어요.\n· ${existing.text}`, ids: [existing.id] } : { reply: `이미 적어 둔 보험이에요.\n· ${existing.text}`, ids: [existing.id] };
+    }
+    const rec = newRecord(now, Object.assign(p, { type: 'insurance', original: text }));
+    rec.text = insuranceText(rec);
+    state.records.push(rec);
+    state.lastIds = [rec.id];
+    const out = { reply: `보험 기록으로 적었어요.\n· ${rec.text}`, ids: [rec.id] };
+    if (!p.insured) { state.pending = { id: rec.id, need: 'insured' }; out.reply += '\n누구 보험인가요?'; }
+    return out;
+  }
+
+  function isInsuranceQuestion(state, text) {
+    if (!state.records.some((r) => r.type === 'insurance') && !/보험|진단비|보장/.test(text)) return false;
+    if (/보험|진단비|진단금|보장|특약|담보/.test(text)) return true;
+    if (/얼마/.test(text) && (COVER_WORDS.some((w) => text.includes(w)) || insuredAsked(state, text))) return true;
+    return !!(state.context && state.context.kind === 'insurance' && /^(그럼|그러면|그리고|그)/.test(text) && COVER_WORDS.some((w) => text.includes(w)));
+  }
+  function answerInsurance(state, text) {
+    const ctx = state.context && state.context.kind === 'insurance' ? state.context : null;
+    let name = insuredAsked(state, text);
+    const all = liveIns(state);
+    const company = (text.match(COMPANY) || [''])[0].trim();
+    // 모르는 이름을 물으면 다른 사람 것을 대신 보여 주지 않는다.
+    const lead = personIn(text.split(/\s+/)[0]);
+    if (!name && lead && !COVER_WORDS.some((w) => lead.includes(w)) && !/^(그럼|그러면|전부|모두|보험|어디|무슨|얼마)/.test(lead)) {
+      const names = namesInInsurance(state);
+      return { reply: `‘${lead}’ 이름으로 적힌 보험은 없어요.${names.length ? '\n적힌 이름: ' + names.join(', ') : ''}` };
+    }
+    if (!name && ctx && ctx.name && /^(그럼|그러면|그리고|그)/.test(text)) name = ctx.name;
+    let pool = name ? all.filter((r) => r.insured === name || r.holder === name) : all;
+    if (company) pool = pool.filter((r) => norm(r.company).includes(norm(company)));
+    state.context = { kind: 'insurance', name };
+    const who = name ? (name === '나' ? '내 ' : name + ' ') : '';
+    if (!pool.length) return { reply: all.length ? `${who}${company ? company + ' ' : ''}보험 기록은 없어요.` : '적어 둔 보험 기록이 없어요.' };
+
+    const word = COVER_WORDS.find((w) => text.replace(company, '').replace(/보험료/g, '').includes(w));
+    const rows = [];
+    let note = '';
+    for (const r of pool) for (const c of r.coverages) rows.push({ r, c });
+    let picked = rows;
+    if (word) {
+      const byProduct = rows.filter((x) => norm(x.r.product).includes(word + '보험'));
+      const test = word === '암' ? (n) => /암/.test(n) : word === '심장' ? (n) => /심장|심근/.test(n) : word === '혈관' ? (n) => /혈관|뇌|심장|심근|허혈/.test(n) : (n) => n.includes(word);
+      const named = rows.filter((x) => test(norm(x.c.name)));
+      picked = /보험/.test(text) && byProduct.length ? byProduct : named.length ? named : byProduct.filter((x) => x.c.name === '보장금액');
+      if (!picked.length) {
+        const near = /뇌|심|허혈|혈관/.test(word) ? rows.filter((x) => (/뇌/.test(word) ? /뇌/ : /심장|심근|허혈/).test(x.c.name)) : [];
+        return { reply: `${who}‘${word}’라고 적힌 보장 항목은 없어요.${near.length ? '\n범위가 다른 항목은 있어요.\n' + near.map((x) => `· ${x.r.company || '보험사 모름'} · ${x.c.name} ${won(x.c.amount)}`).join('\n') : ''}`, ids: pool.map((r) => r.id) };
+      }
+    }
+    if (!picked.length) return { reply: `${who}보험이에요.\n${pool.map((r) => '· ' + r.text).join('\n')}`, ids: pool.map((r) => r.id) };
+    if (/보험료/.test(text)) {
+      const p = pool.filter((r) => r.premium);
+      return { reply: p.length ? `${who}보험료예요.\n${p.map((r) => `· ${r.company || '보험사 모름'} ${r.product || '보험'} ${won(r.premium)}`).join('\n')}` : `${who}보험료는 적혀 있지 않아요.`, ids: p.map((r) => r.id) };
+    }
+    const groups = {};
+    picked.forEach((x) => (groups[x.r.company || '보험사 모름'] = groups[x.r.company || '보험사 모름'] || []).push(x));
+    const lines = Object.entries(groups).map(([co, xs]) => `[${co}]\n` + xs.map((x) => `· ${name ? '' : (x.r.insured || '이름 모름') + ' '}${x.r.product || '보험'} · ${x.c.name} ${won(x.c.amount)}`).join('\n'));
+    // 이름이 똑같은 보장 항목끼리만, 한 사람 것만 더한다.
+    const sums = [];
+    if (name) {
+      const keys = {};
+      picked.forEach((x) => (keys[coverKey(x.c.name)] = keys[coverKey(x.c.name)] || []).push(x.c));
+      for (const cs of Object.values(keys)) if (cs.length > 1) sums.push(`${cs[0].name} 합계 ${won(cs.reduce((s, c) => s + c.amount, 0))}`);
+    }
+    note = '\n(말씀하신 내용 그대로예요. 약관과 실제 지급 보장은 확인하지 않았어요.)';
+    return { reply: `${who}${word ? word + ' 관련 ' : ''}보험이에요.\n${lines.join('\n')}${sums.length ? '\n' + sums.join('\n') : ''}${note}`, ids: picked.map((x) => x.r.id) };
   }
 
   // ---------- 오늘 보기 / 이월 ----------
@@ -235,7 +497,7 @@
     const w = parseWhen(targetText, now);
     const toks = tokens(w.rest);
     let pool = records.filter((r) => r.status === 'open');
-    if (subject) pool = pool.filter((r) => r.subject === subject);
+    if (subject) pool = pool.filter((r) => r.subject === subject || r.insured === subject);
     if (w.date) { const f = pool.filter((r) => r.date === w.date); if (f.length) pool = f; else return []; }
     const scored = pool.map((r) => ({ r, s: toks.filter((t) => norm(r.text).includes(t) || r.subject === t).length })).filter((x) => x.s > 0 || (!toks.length && (w.date || subject)));
     const max = Math.max(0, ...scored.map((x) => x.s));
@@ -244,13 +506,18 @@
 
   function applyOp(state, op, now) {
     const today = kstToday(now);
+    if (op.kind === 'noop') return { reply: '그대로 두었어요.' };
+    if (op.kind === 'name') {
+      if (op.yes) state.aliases = mergeAliases(state.aliases, [{ alias: op.alias, names: [op.heard] }]);
+      return handle(op.input, state, now, { skipName: true });
+    }
     const r = state.records.find((x) => x.id === op.id);
     if (!r) return { reply: '기록을 찾지 못했어요.' };
     if (op.kind === 'done') { change(r, { status: 'done', doneAt: today }, '완료', now); return { reply: `완료로 표시했어요. ${r.text}`, ids: [r.id] }; }
     if (op.kind === 'cancel') { change(r, { status: 'cancelled' }, '취소', now); return { reply: `취소했어요. ${r.text}`, ids: [r.id] }; }
     if (op.kind === 'move') {
       const patch = {};
-      if (op.date) patch.date = op.date;
+      if (op.date) { patch.date = op.date; patch.guessed = false; }
       if (op.time) patch.time = op.time;
       patch.needs = null; patch.later = false;
       change(r, patch, '일정 변경', now);
@@ -259,8 +526,29 @@
     if (op.kind === 'keep') { change(r, { date: today, originalDate: r.originalDate || r.date }, '계속하기', now); return { reply: `계속 챙길게요. ${r.text}` }; }
     if (op.kind === 'later') { change(r, { later: true }, '나중에', now); return { reply: `나중 목록에 두었어요. ${r.text}` }; }
     if (op.kind === 'text') { change(r, { text: op.text }, '내용 수정', now); return { reply: `고쳤어요. ${line(r, today)}`, ids: [r.id] }; }
-    if (op.kind === 'subject') { change(r, { subject: op.subject, needs: null }, '대상 지정', now); return { reply: `${op.subject} 기록으로 저장했어요.`, ids: [r.id] }; }
+    if (op.kind === 'subject') { change(r, { subject: op.subject, needs: null }, '대상 지정', now); return { reply: `${op.subject === '나' ? '내' : op.subject} 기록으로 저장했어요.`, ids: [r.id] }; }
     if (op.kind === 'nodate') { change(r, { needs: null }, '날짜 없이 저장', now); return { reply: '날짜 없이 저장해 둘게요.', ids: [r.id] }; }
+    if (op.kind === 'cover') {
+      const coverages = r.coverages.map((c) => (coverKey(c.name) === coverKey(op.name) ? { name: c.name, amount: op.amount } : c));
+      change(r, { coverages, text: insuranceText(Object.assign({}, r, { coverages })) }, '보장 금액 수정', now);
+      return { reply: `바꿨어요.\n· ${r.text}`, ids: [r.id] };
+    }
+    if (op.kind === 'insured') { change(r, { insured: op.name, text: insuranceText(Object.assign({}, r, { insured: op.name })) }, '보험 대상 지정', now); return { reply: `적었어요.\n· ${r.text}`, ids: [r.id] }; }
+    // 가족 관리에서 직접 고치기. 이전 값은 이력에 남는다.
+    if (op.kind === 'edit') {
+      const patch = {};
+      const keys = r.type === 'insurance' ? ['insured', 'company', 'product', 'joined', 'premium', 'coverages', 'status'] : ['text', 'type', 'subject', 'date', 'time', 'status'];
+      for (const k of keys) if (k in op.patch && JSON.stringify(op.patch[k]) !== JSON.stringify(r[k])) patch[k] = op.patch[k];
+      if (r.type === 'insurance' && Object.keys(patch).length) patch.text = insuranceText(Object.assign({}, r, patch));
+      if (r.type !== 'insurance') for (const k of ['text', 'subject']) if (patch[k]) patch[k] = mask(patch[k], state.aliases);
+      if (patch.date !== undefined) patch.guessed = false;
+      if (r.type === 'shopping' && patch.text) patch.item = patch.text;
+      if (!Object.keys(patch).length) return { reply: '바뀐 것이 없어요.' };
+      patch.needs = null;
+      change(r, patch, '가족이 수정', now);
+      if (r.subject && r.type !== 'insurance' && !state.subjects.includes(r.subject)) state.subjects.push(r.subject);
+      return { reply: `고쳤어요. ${line(r, today)}`, ids: [r.id] };
+    }
     return { reply: '처리하지 못했어요.' };
   }
 
@@ -289,7 +577,7 @@
       }
       const e = m[1].match(/^(.+?)(?:을|를)\s+(.+)$/);
       if (e) {
-        const found = state.records.filter((r) => r.status === 'open' && r.text.includes(e[1].trim()));
+        const found = state.records.filter((r) => r.status === 'open' && r.type !== 'insurance' && r.text.includes(e[1].trim()));
         if (!found.length) return { reply: `‘${e[1].trim()}’ 들어간 기록이 없어요.` };
         const make = (r) => ({ kind: 'text', id: r.id, text: r.text.replace(e[1].trim(), e[2].trim()) });
         return found.length === 1 ? applyOp(state, make(found[0]), now) : choose(found, make, today, '어느 것을 고칠까요?');
@@ -311,11 +599,11 @@
 
     if (/(샀|사\s?왔|구매했)/.test(text)) {
       const open = state.records.filter((r) => r.type === 'shopping' || r.type === 'wish').filter((r) => r.status === 'open');
-      const hit = open.filter((r) => text.includes(r.item));
-      if (hit.length) {
-        hit.forEach((r) => applyOp(state, { kind: 'done', id: r.id }, now));
+      const got = open.filter((r) => text.includes(r.item));
+      if (got.length) {
+        got.forEach((r) => applyOp(state, { kind: 'done', id: r.id }, now));
         const left = open.filter((r) => r.type === 'shopping' && r.status === 'open').map((r) => r.item);
-        return { reply: `${hit.map((r) => r.item).join(', ')} 샀다고 표시했어요. ${left.length ? '남은 것: ' + left.join(', ') : '장보기 다 끝났어요.'}`, ids: hit.map((r) => r.id) };
+        return { reply: `${got.map((r) => r.item).join(', ')} 샀다고 표시했어요. ${left.length ? '남은 것: ' + left.join(', ') : '장보기 다 끝났어요.'}`, ids: got.map((r) => r.id) };
       }
       if (/(다\s?샀)/.test(text) && open.length) {
         open.filter((r) => r.type === 'shopping').forEach((r) => applyOp(state, { kind: 'done', id: r.id }, now));
@@ -326,61 +614,158 @@
   }
 
   // ---------- 질문 ----------
-  const isQuestion = (t) => /\?$|(^|\s)(뭐|뭘|무엇|무슨|언제|며칠|어디|누구)|몇\s?시|(알려|보여|읽어|찾아)\s?(줘|줄래|주라)|(목록|일정|할\s?일)(은|는|이야)?\??$/.test(t) && !(/알려\s?줘$/.test(t) && !/뭐|뭘|언제|며칠|목록|일정|할\s?일|살\s?(것|거)|장\s?보|나중(으로|에)\s?(둔|미룬)/.test(t));
+  // 음성은 물음표가 없으므로 묻는 말끝도 함께 본다.
+  function isQuestion(t) {
+    // '내일 3시에 알려줘'처럼 때를 정해 부탁하는 말만 알림으로 적고, 나머지 '알려줘'는 질문이다.
+    if (/알려\s?줘$/.test(t) && /(\d|한|두|세|네|다섯|여섯|일곱|여덟|아홉|열)\s?시|내일|모레|다음\s?(주|달)|요일에|\d일에|잊|꼭|때\s?알려/.test(t) && !/뭐|뭘|언제|며칠|얼마|몇\s?(번|건)|누가|목록|일정|할\s?일|기록|내역/.test(t)) return false;
+    return /\?$|(^|\s)(뭐|뭘|무엇|무슨|언제|며칠|어디|누구|누가|얼마)|몇\s?(시|번|회|건|개|차례)|(알려|보여|읽어|찾아)\s?(줘|줄래|주라|봐|달라)|(었|았|였|갔|왔|했|탔|렀|졌)(나|니|나요|던가|을까|었나|었지\?)$|적\s?(이\s?)?(있|없)(어|나|니|지|었어|었나)?$|횟수|얼마야|어땠|어때|더라$|(목록|일정|할\s?일|기록|내역)(은|는|이야)?\??$/.test(t);
+  }
+
+  // 같은 뜻의 다른 말을 하나로 묶는다. 띄어쓰기는 없앤 뒤 비교한다.
+  const TOPICS = [
+    ['병원', /병원|진료|검진|외래|응급실/],
+    ['약', /(?<![예계절])약(?!속|간)|처방/],
+    ['입원', /입원/], ['퇴원', /퇴원/],
+    ['발작', /발작|경련/],
+    ['쓰러짐', /쓰러|기절|실신/],
+    ['넘어짐', /넘어[지졌짐]|낙상/],
+    ['열', /열이|열나|열난|열났|발열|고열/],
+    ['기침', /기침/], ['감기', /감기|콧물|몸살/],
+    ['두통', /두통|머리가?아/], ['어지러움', /어지/], ['구토', /구토|토했/], ['설사', /설사/],
+    ['혈압', /혈압/], ['혈당', /혈당|당수치/],
+    ['통증', /통증|아프|아팠|아파/],
+    ['목욕', /목욕|씻겨|씻어/], ['청소', /청소/], ['식사', /식사|밥|반찬/], ['빨래', /빨래|세탁/],
+    ['수술', /수술/], ['면회', /면회/], ['방문', /방문|다녀/],
+  ];
+  const topicsIn = (t) => TOPICS.filter(([, re]) => re.test(norm(t)));
+  function periodOf(text, today, w) {
+    const y = +today.slice(0, 4), mo = +today.slice(5, 7) - 1, monday = addDays(today, -((toD(today).getUTCDay() + 6) % 7));
+    const t = text.replace(/\s/g, '');
+    let m;
+    if ((m = t.match(/최근(\d+|한|두|세)(일|주|달|개월)/))) { const n = KNUM[m[1]] || +m[1]; return { from: addDays(today, -n * (m[2] === '일' ? 1 : m[2] === '주' ? 7 : 31)), to: today, name: m[0] }; }
+    if (/지난주|저번주/.test(t)) return { from: addDays(monday, -7), to: addDays(monday, -1), name: '지난주' };
+    if (/이번주/.test(t)) return { from: monday, to: addDays(monday, 6), name: '이번 주' };
+    if (/지난달|저번달/.test(t)) return { from: ymd(y, mo - 1, 1), to: ymd(y, mo, 0), name: '지난달' };
+    if (/이번달/.test(t)) return { from: ymd(y, mo, 1), to: ymd(y, mo + 1, 0), name: '이번 달' };
+    if (/올해/.test(t)) return { from: `${y}-01-01`, to: `${y}-12-31`, name: '올해' };
+    if ((m = t.match(/(\d{1,2})월(?!\d)/)) && !/(\d{1,2})월\d{1,2}일/.test(t)) { const yy = +m[1] - 1 > mo ? y - 1 : y; return { from: ymd(yy, m[1] - 1, 1), to: ymd(yy, +m[1], 0), name: `${m[1]}월` }; }
+    if (w.date) return { from: w.date, to: w.date, name: w.date === today ? '오늘' : label(w.date) };
+    return null;
+  }
 
   function answer(state, text, now) {
     const today = kstToday(now);
-    const recs = state.records.filter((r) => r.status !== 'cancelled');
-    const subject = findSubject(text, state.subjects);
-    const list = (rs, head, none) => rs.length ? { reply: `${head}\n${rs.map((r) => '· ' + line(r, today)).join('\n')}`, ids: rs.map((r) => r.id) } : { reply: none };
+    const recs = state.records.filter((r) => r.status !== 'cancelled' && r.type !== 'insurance');
+    const prev = state.context && state.context.kind === 'record' ? state.context : null;
+    let subject = findSubject(text, state.subjects);
+    if (!subject && /(^|\s)(나|내|내가|나는)(\s|$)/.test(text)) subject = '나';
+    const list = (rs, head, none) => rs.length ? { reply: `${head}\n${rs.map((r) => '· ' + hit(r, today)).join('\n')}`, ids: rs.map((r) => r.id) } : { reply: none };
 
-    if (/(사야|살\s?(것|거)|장\s?(보|볼|바구니)|쇼핑|마트)/.test(text) && !/언제/.test(text)) {
+    if (/(사야|살\s?(것|거)|장\s?(보|볼|바구니)|쇼핑|마트)/.test(text) && !/언제|몇\s?번/.test(text)) {
       const open = recs.filter((r) => r.type === 'shopping' && r.status === 'open');
       return open.length ? { reply: `살 것은 ${open.map((r) => r.item).join(', ')}예요.`, ids: open.map((r) => r.id) } : { reply: '지금 장보기 목록은 비어 있어요.' };
     }
     if (/나중/.test(text)) return list(recs.filter((r) => r.later && r.status === 'open'), '나중으로 둔 일이에요.', '나중으로 둔 일은 없어요.');
-    if (/언제|며칠/.test(text)) {
-      const keys = [['약', /(?<!예)약/], ['병원', /병원|진료|검진/], ['입원', /입원/], ['퇴원', /퇴원/]];
-      let q = tokens(parseWhen(text, now).rest.replace(/언제|며칠|날|였지|이지|이야|였어|지\??$|\?/g, ' '));
-      const key = keys.slice().reverse().find(([, re]) => re.test(text));
-      let found = recs.filter((r) => !subject || r.subject === subject);
-      if (key) found = found.filter((r) => key[1].test(r.text));
-      else {
-        q = q.filter((t) => t !== subject && t.length > 1);
-        found = q.length ? found.filter((r) => q.some((t) => norm(r.text).includes(t.slice(0, 2)))) : (subject ? found : []);
-      }
-      const wantFuture = /예약|다음|가야|가는\s?날|갈\s?날|해야|돼|있어|있지/.test(text) && !/갔|탔|받았|했|였/.test(text);
-      const dated = found.filter((r) => r.date);
-      const side = dated.filter((r) => (wantFuture ? r.date >= today : r.date <= today));
-      side.sort((a, b) => (wantFuture ? a.date.localeCompare(b.date) : b.date.localeCompare(a.date)));
-      if (!side.length) return { reply: `${subject ? subject + ' ' : ''}관련 ${wantFuture ? '앞으로의 일정' : '지난 기록'}은 없어요.` };
-      return list(side.slice(0, 3), `${subject ? subject + ' ' : ''}기록이에요. 가장 ${wantFuture ? '가까운' : '최근'} 날은 ${label(side[0].date)}이에요.`, '');
-    }
+
     const w = parseWhen(text, now);
-    if (w.date || /일정|할\s?일|뭐\s?(해|하|있)/.test(text)) {
+    let topics = topicsIn(text);
+    const count = /몇\s?(번|회|건|차례)|횟수/.test(text);
+    const when = /언제|며칠|날짜|무슨\s?요일/.test(text);
+    const follow = /^(그럼|그러면|그리고|그때|그건|또)/.test(text) || (!!prev && !topics.length && (count || when));
+    let carried = '';
+    if (follow && prev) {
+      if (!subject && prev.subject) { subject = prev.subject; carried = subject; }
+      if (!topics.length && prev.topic) topics = TOPICS.filter(([n]) => n === prev.topic);
+    }
+    const period = periodOf(text, today, w);
+
+    const ofSubject = (r) => !subject || r.subject === subject || (subject === '나' && !r.subject && /(^|\s)(나|내|내가)(\s|$)/.test(r.text));
+    const inPeriod = (r) => { if (!period) return true; const d = r.date || kstToday(new Date(r.createdAt)); return d >= period.from && d <= period.to; };
+
+    // 일정·할 일 묻기
+    if (!topics.length && !count && (/일정|할\s?일|뭐\s?(해|하|있)/.test(text) || (w.date && !when && !/기록|했|갔|있었/.test(text)))) {
       const date = w.date || today;
       let rs = dayList(state.records, date, today);
-      if (subject) rs = rs.filter((r) => r.subject === subject);
+      if (subject) rs = rs.filter(ofSubject);
       const name = date === today ? '오늘' : date === addDays(today, 1) ? '내일' : label(date);
       return list(rs, `${name} 챙길 것이에요.`, `${name}은 적어 둔 것이 없어요.`);
     }
-    const q = tokens(w.rest.replace(/알려|보여|읽어|찾아|줘|줄래|목록|뭐|였지|\?/g, ' ')).filter((t) => t.length > 1 || /[A-Z]/.test(t));
-    const found = q.length ? recs.filter((r) => q.every((t) => norm(r.text).includes(t) || r.subject === t)) : [];
-    return list(found.slice(-6), '찾은 기록이에요.', '기록에 없어요.');
+
+    // 주제(병원, 발작 …)나 낱말로 찾기
+    let words = [];
+    if (!topics.length) {
+      words = tokens(w.rest.replace(/알려|보여|읽어|찾아|줘|줄래|목록|기록|내역|뭐(였지|야)?|언제|며칠|날짜|날|몇\s?번|였지|이지|이야|였어|있었어|있었지|어땠어|어때|했지|했어|했더라|였더라|요즘|\?/g, ' '))
+        .filter((t) => (t.length > 1 || /[A-Z]/.test(t)) && !(subject && findSubject(t + ' ', [subject])) && !/^(최근|마지막|지난|이번|올해|그럼|그러면|전부|모두|했|한$|일$|어떻|게$)/.test(t));
+    }
+    const about = (r) => {
+      const t = norm(r.text + ' ' + (r.original || ''));
+      if (topics.length) return topics.some(([, re]) => re.test(t));
+      return words.length ? words.some((x) => t.includes(x.length > 2 ? x.slice(0, 2) : x)) : true;
+    };
+    const topicName = topics.length ? topics[0][0] : words.join(' ');
+    state.context = { kind: 'record', subject, topic: topics.length ? topics[0][0] : null };
+    const head = `${subject ? (subject === '나' ? '내 ' : subject + ' ') : ''}${period ? period.name + ' ' : ''}${topicName ? topicName + ' ' : ''}`;
+    if (!subject && !topics.length && !words.length && !period && !/뭐|기록|한\s?일/.test(text)) return { reply: '무엇을 찾을지 한 번 더 말해 주세요. 예: 병원 언제 갔지?' };
+
+    const wantFuture = /예약|다음\s?(번|병원|진료|약)|가야|가는\s?(날|게)|갈\s?(날|게|건)|받을|해야|있어\??$/.test(text) && !/갔|간\s?(게|날|적|거)|온\s?(게|날|적|거)|다녀|탔|받았|받은|했|였|었/.test(text);
+    let found = recs.filter((r) => ofSubject(r) && about(r) && inPeriod(r));
+    const effective = (r) => r.date || kstToday(new Date(r.createdAt));
+    if (!period) {
+      const side = found.filter((r) => (wantFuture ? r.date && r.date >= today : effective(r) <= today));
+      if (side.length || !found.length) found = side;
+      else if (when || count) {
+        const other = found.slice().sort((a, b) => effective(a).localeCompare(effective(b)));
+        return list(other.slice(0, 3), `${head}${wantFuture ? '앞으로의 일정은 없고, 지난 기록은 있어요.' : '지난 기록은 없고, 앞으로의 일정은 있어요.'}`, '');
+      }
+    }
+    found.sort((a, b) => (wantFuture ? effective(a).localeCompare(effective(b)) : effective(b).localeCompare(effective(a))));
+
+    if (!found.length) {
+      // 없는 것은 없다고 말하고, 가까운 후보만 따로 보여 준다.
+      const unassigned = subject ? recs.filter((r) => !r.subject && about(r) && (topics.length || words.length)) : [];
+      if (unassigned.length) return list(unassigned.slice(-3).reverse(), `${head}기록은 없어요. 누구 것인지 안 적힌 비슷한 기록은 있어요.`, '');
+      const elsePeriod = period ? recs.filter((r) => ofSubject(r) && about(r)) : [];
+      if (elsePeriod.length) return list(elsePeriod.slice(-3).reverse(), `${head}기록은 없어요. 다른 날 기록은 있어요.`, '');
+      const recent = subject && (topics.length || words.length) ? recs.filter(ofSubject).slice(-3).reverse() : [];
+      return recent.length ? list(recent, `${head}기록은 없어요. 최근에 적은 다른 기록이에요.`, '') : { reply: `${head}기록은 없어요.` };
+    }
+
+    const lead = carried ? `(${carried} 이야기로 알아들었어요)\n` : '';
+    if (count) {
+      const out = list(found.slice(0, 8), `${lead}${head}기록은 ${found.length}건이에요. 적어 둔 것만 센 거예요.`, '');
+      return out;
+    }
+    if (when) return list(found.slice(0, 3), `${lead}${head}기록이에요. 가장 ${wantFuture ? '가까운' : '최근'} 날은 ${label(effective(found[0]))}이에요.`, '');
+    return list(found.slice(0, 8), `${lead}${head}기록 ${found.length}건이에요.`, '');
   }
 
   // ---------- 입력 ----------
-  function handle(input, state, now) {
+  const bare = (t) => t.replace(/\s?(이야|예요|이에요|야|요|거|것|꺼|기록)$/, '').trim() + ' ';
+  const YES = /^(응|네|넵|예|어|맞아|맞어|맞아요|그래|그렇)/;
+  const NO = /^(아니|아냐|아닌|틀려|틀렸|다른)/;
+  function handle(input, state, now, opts) {
     now = now || new Date();
+    opts = opts || {};
     const today = kstToday(now);
     state.records = state.records || [];
     state.subjects = state.subjects || [];
     for (const a of state.aliases || []) if (!state.subjects.includes(a.alias)) state.subjects.push(a.alias);
-    const text = mask(String(input || '').replace(/\s+/g, ' ').trim(), state.aliases);
-    if (!text) return { reply: '다시 한 번 말씀해 주세요.' };
+    const raw = applyFixes(String(input || '').replace(/\s+/g, ' ').trim(), state.fixes);
+    if (!raw) return { reply: '다시 한 번 말씀해 주세요.' };
+    const text = mask(raw, state.aliases);
 
     const pending = state.pending;
     state.pending = null;
+    if (pending && pending.need === 'name') {
+      const op = { kind: 'name', input: pending.input, heard: pending.heard, alias: pending.alias };
+      if (YES.test(raw) && raw.length < 12) return applyOp(state, Object.assign(op, { yes: true }), now);
+      if (NO.test(raw) && raw.length < 12) return applyOp(state, Object.assign(op, { yes: false }), now);
+      // 대답 없이 다른 말을 하면 앞의 말도 잃지 않게 들은 그대로 적는다.
+      const first = handle(pending.input, state, now, { skipName: true });
+      state.pending = null;
+      const next = handle(input, state, now, opts);
+      return Object.assign({}, next, { reply: `앞의 말은 들은 그대로 적었어요.\n${next.reply}` });
+    }
     if (pending) {
       const r = state.records.find((x) => x.id === pending.id);
       if (r && pending.need === 'date') {
@@ -388,21 +773,73 @@
         if ((w.date || w.time) && w.rest.replace(/(이야|에|요|야|로|으로)/g, '').trim().length < 2) return applyOp(state, { kind: 'move', id: r.id, date: w.date, time: w.time }, now);
         if (/몰라|없어|나중/.test(text) && text.length < 10) return applyOp(state, { kind: 'nodate', id: r.id }, now);
       }
-      if (r && pending.need === 'subject' && text.length <= 8 && !isQuestion(text)) {
-        const s = findSubject(text + ' ', state.subjects) || text.replace(/(이야|야|요|거)$/, '').trim();
-        if (!state.subjects.includes(s)) state.subjects.push(s);
-        return applyOp(state, { kind: 'subject', id: r.id, subject: s }, now);
+      if (r && pending.need === 'subject' && text.length <= 10 && !isQuestion(text)) {
+        if (/^(나|내|저|제)(\s?(야|거|것|요|기록))?(이야|예요|야)?$/.test(text)) return applyOp(state, { kind: 'subject', id: r.id, subject: '나' }, now);
+        const s = findSubject(bare(text), state.subjects);
+        if (s) { if (!state.subjects.includes(s)) state.subjects.push(s); return applyOp(state, { kind: 'subject', id: r.id, subject: s }, now); }
+        if (/몰라|없어|나중|아니/.test(text)) return { reply: '누구 것인지 비워 두었어요.' };
+      }
+      if (r && pending.need === 'insured' && raw.length <= 10 && !isQuestion(raw)) {
+        const name = personIn(canonical(raw, state.aliases).replace(/(이야|야|예요|이에요|요|거|것|꺼)$/, '').trim());
+        if (name) return applyOp(state, { kind: 'insured', id: r.id, name }, now);
       }
     }
 
-    if (isQuestion(text)) return answer(state, text, now);
-    const c = command(state, text, now);
-    if (c) return c;
+    // 방금 적은 것 바로잡기
+    const just = /^(방금|아까)\s?(거|것|꺼|말|기록)?\s?/;
+    if (just.test(raw) && state.lastIds && state.lastIds.length) {
+      if (/(지워|취소|삭제|빼)\s?(줘|라|해)?/.test(raw)) {
+        const ids = state.lastIds.filter((id) => state.records.some((r) => r.id === id && r.status !== 'cancelled'));
+        ids.forEach((id) => applyOp(state, { kind: 'cancel', id }, now));
+        state.lastIds = [];
+        return { reply: ids.length ? `방금 적은 ${ids.length}건을 지웠어요. 가족 관리에서 되살릴 수 있어요.` : '지울 것이 없어요.' };
+      }
+      const who = findSubject(bare(text.replace(just, '')), state.subjects);
+      if (who && text.length <= 20) {
+        state.lastIds.forEach((id) => { const r = state.records.find((x) => x.id === id); if (r && r.type !== 'insurance' && r.type !== 'shopping') applyOp(state, { kind: 'subject', id, subject: who }, now); });
+        return { reply: `방금 것을 ${who} 기록으로 바꿨어요.` };
+      }
+    }
+
+    const insName = canonical(raw, state.aliases);
+    if (isQuestion(raw) && isInsuranceQuestion(state, insName)) return answerInsurance(state, insName);
+
+    // 보험 이야기는 실명을 지키며 따로 적고, 나머지 말은 별칭으로 바꿔 적는다.
+    let rest = text, insured = null;
+    if (!isQuestion(raw) && INS_WORD.test(raw)) {
+      const ins = [], other = [];
+      for (const c of splitClauses(raw)) {
+        const belongs = INS_WORD.test(c) ? isInsuranceStatement(c) || /바꿔|수정|변경|정정/.test(c) || ins.length > 0 : ins.length > 0 && isAmountSaid(c);
+        (belongs ? ins : other).push(c);
+      }
+      // 이름만 앞에 말하고 보험은 뒤 조각에 있는 경우
+      if (!ins.length && isInsuranceStatement(raw)) { ins.push(raw); other.length = 0; }
+      if (ins.length && isInsuranceStatement(ins.join(' '))) {
+        insured = addInsurance(state, canonical(ins.join(' '), state.aliases), now);
+        if (!other.length) return insured;
+        rest = mask(other.join(' 그리고 '), state.aliases);
+      }
+    }
+
+    if (!opts.skipName && !insured) {
+      const s = similarName(text, state.aliases);
+      if (s) {
+        state.pending = { need: 'name', input: raw, heard: s.heard, alias: s.alias };
+        const op = { kind: 'name', input: raw, heard: s.heard, alias: s.alias };
+        return { reply: `들린 이름은 ‘${s.heard}’이에요. ${s.alias} 말씀인가요?`, choices: [{ label: `네, ${s.alias} 맞아요`, op: Object.assign({ yes: true }, op) }, { label: '아니에요', op: Object.assign({ yes: false }, op) }] };
+      }
+    }
+
+    if (!insured) {
+      if (isQuestion(rest)) return answer(state, rest, now);
+      const c = command(state, rest, now);
+      if (c) return c;
+    }
 
     const added = [], dup = [];
     let carry = null, who = null;
     // 날짜·시간만 남은 조각은 앞 문장에 붙인다.
-    const clauses = splitClauses(text).reduce((acc, c) => {
+    const clauses = splitClauses(rest).reduce((acc, c) => {
       const symptomOnly = symptomsOf(c).length && !/병원|입원|퇴원|처방|(?<!예)약/.test(c) && !parseWhen(c, now).date && !findSubject(c, state.subjects);
       if (acc.length && (parseWhen(c, now).rest.length < 2 || (symptomOnly && HEALTH.test(acc[acc.length - 1])))) acc[acc.length - 1] += ' ' + c;
       else acc.push(c);
@@ -412,14 +849,16 @@
       const w = parseWhen(clause, now);
       const k = classify(clause, w, today);
       let subject = findSubject(clause, state.subjects);
+      if (!subject && /(^|\s)(나|내|내가|나는)(\s|$)/.test(clause)) subject = '나';
       if (!subject && k.type === 'work') subject = who;
       if (subject) who = subject;
-      let date = w.date;
-      if (!date && (k.type === 'work' || k.type === 'health')) date = carry || today;
+      let date = w.date, guessed = false;
+      if (!date && (k.type === 'work' || k.type === 'health')) { date = carry || today; guessed = !carry; }
       if (!date && w.time) date = today;
       if (w.date) carry = w.date;
       const base = { type: k.type, text: shown(clause), original: clause, date, time: w.time, subject, status: 'open', appointment: !!k.appointment, needs: null };
-      if (subject && !state.subjects.includes(subject)) state.subjects.push(subject);
+      if (guessed) base.guessed = true;
+      if (subject && subject !== '나' && !state.subjects.includes(subject)) state.subjects.push(subject);
 
       const push = (rec) => {
         const same = state.records.concat(added).find((r) => r.status === 'open' && r.type === rec.type && r.date === rec.date && r.time === rec.time && r.subject === rec.subject &&
@@ -437,17 +876,23 @@
       if (k.type === 'health') base.symptoms = symptomsOf(clause);
       if (w.uncertain && base.type !== 'memo') base.needs = 'date';
       if (!base.date && k.type === 'schedule') base.needs = 'date';
-      if (k.health && !subject && !/나|내가|내\s/.test(clause)) base.needs = base.needs || 'subject';
+      if (k.health && !subject) base.needs = base.needs || 'subject';
       push(base);
     }
     state.records.push(...added);
 
-    if (!added.length) return dup.length ? { reply: `이미 적어 둔 내용이에요.\n${dup.map((r) => '· ' + line(r, today)).join('\n')}`, ids: dup.map((r) => r.id) } : { reply: '저장할 내용을 찾지 못했어요. 다시 말씀해 주세요.' };
+    const before = insured ? insured.reply + '\n' : '';
+    if (!added.length) {
+      if (insured) return insured;
+      return dup.length ? { reply: `이미 적어 둔 내용이에요.\n${dup.map((r) => '· ' + line(r, today)).join('\n')}`, ids: dup.map((r) => r.id) } : { reply: '저장할 내용을 찾지 못했어요. 다시 말씀해 주세요.' };
+    }
+    state.lastIds = added.map((r) => r.id).concat(insured && insured.ids ? insured.ids : []);
+    state.context = { kind: 'record', subject: who, topic: (topicsIn(rest)[0] || [null])[0] };
 
     const groups = {};
     added.forEach((r) => (groups[r.type] = groups[r.type] || []).push(r));
-    let reply = '적어 뒀어요.\n' + Object.entries(groups).map(([t, rs]) =>
-      t === 'shopping' ? `· 장보기: ${rs.map((r) => r.item).join(', ')}` : rs.map((r) => `· ${TYPE_NAME[t]}: ${line(r, today)}`).join('\n')).join('\n');
+    let reply = before + '적어 뒀어요.\n' + Object.entries(groups).map(([t, rs]) =>
+      t === 'shopping' ? `· 장보기: ${rs.map((r) => r.item).join(', ')}` : rs.map((r) => `· ${TYPE_NAME[t]}: ${hit(r, today)}`).join('\n')).join('\n');
     if (dup.length) reply += `\n(이미 있던 ${dup.length}건은 다시 적지 않았어요.)`;
 
     const out = { reply, ids: added.map((r) => r.id) };
@@ -459,11 +904,25 @@
         out.choices = [{ label: '오늘', op: { kind: 'move', id: ask.id, date: today } }, { label: '내일', op: { kind: 'move', id: ask.id, date: addDays(today, 1) } }, { label: '날짜 없이', op: { kind: 'nodate', id: ask.id } }];
       } else {
         out.reply += `\n‘${ask.text}’는 누구 기록인가요?`;
-        out.choices = ['나', ...state.subjects.filter((s) => s !== '나')].slice(0, 4).map((s) => ({ label: s, op: { kind: 'subject', id: ask.id, subject: s } }));
+        out.choices = ['나', ...state.subjects.filter((s) => s !== '나')].slice(0, 7).map((s) => ({ label: s, op: { kind: 'subject', id: ask.id, subject: s } }));
       }
     }
     return out;
   }
 
-  return { handle, applyOp, mask, parseAliases, applyAliases, parseWhen, splitClauses, findSubject, dayList, overdue, line, label, timeLabel, kstToday, addDays, TYPE_NAME };
+  // 화면의 '들은 말'에 쓰는 글자
+  function display(input, state) {
+    const raw = applyFixes(String(input || ''), state.fixes);
+    return INS_WORD.test(raw) ? canonical(raw, state.aliases) : mask(raw, state.aliases);
+  }
+  // 음성인식 후보 가운데 등록한 이름이 들어 있는 것을 먼저 고른다.
+  function pickAlternative(alts, state) {
+    const names = (state.aliases || []).flatMap((a) => a.names).concat(namesInInsurance({ records: state.records || [] }));
+    const score = (t) => names.filter((n) => t.replace(/\s/g, '').includes(n.replace(/\s/g, ''))).length;
+    let best = alts[0] || '';
+    for (const a of alts.slice(1)) if (score(a) > score(best)) best = a;
+    return best;
+  }
+
+  return { handle, applyOp, mask, canonical, display, pickAlternative, parseAliases, mergeAliases, parseFixes, applyAliases, similarName, parseWhen, splitClauses, findSubject, dayList, overdue, line, hit, label, timeLabel, kstToday, addDays, koNum, won, parseInsurance, TYPE_NAME };
 });
