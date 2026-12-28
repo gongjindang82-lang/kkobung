@@ -14,7 +14,7 @@
   const get = (store, fn) => new Promise((ok, no) => { const q = fn(db.transaction(store).objectStore(store)); q.onsuccess = () => ok(q.result); q.onerror = () => no(q.error); });
 
   const state = { records: await get('records', (s) => s.getAll()), subjects: [], pending: null, aliases: [] };
-  const settings = Object.assign({ speak: false, notify: false, ntime: '09:00', f1: '', f2: '', sent: '' }, await get('meta', (s) => s.get('settings')));
+  const settings = Object.assign({ voiceReply: true, voiceOk: false, notify: false, ntime: '09:00', f1: '', f2: '', sent: '' }, await get('meta', (s) => s.get('settings')));
   const meta = await get('meta', (s) => s.get('state'));
   if (meta) Object.assign(state, meta);
   state.aliases = (await get('meta', (s) => s.get('aliases'))) || [];
@@ -60,14 +60,20 @@
   }
 
   // ---------- 답과 소리 ----------
+  const synth = window.speechSynthesis;
+  if (synth) synth.getVoices();
+  const hush = () => { if (synth) synth.cancel(); };
   function speakOut(text) {
-    if (!window.speechSynthesis) return note('이 휴대폰은 읽어 주기를 지원하지 않아요.');
-    const voice = speechSynthesis.getVoices().find((v) => v.lang.replace('_', '-').startsWith('ko') && v.localService);
-    if (!voice) return note('휴대폰 안의 한국어 목소리가 없어 읽지 않았어요.');
-    speechSynthesis.cancel();
-    const u = new SpeechSynthesisUtterance(text);
-    u.voice = voice; u.lang = 'ko-KR'; u.rate = 0.95;
-    speechSynthesis.speak(u);
+    if (!synth) return note('이 휴대폰은 읽어 주기를 지원하지 않아요.');
+    const ko = synth.getVoices().filter((v) => v.lang.replace('_', '-').startsWith('ko'));
+    const voice = ko.find((v) => v.localService);
+    // 글자를 바깥으로 보내는 온라인 목소리는 쓰지 않는다. 목록이 비어 있으면 휴대폰 기본 읽기를 쓴다.
+    if (ko.length && !voice) return note('휴대폰 안의 한국어 목소리가 없어 읽지 않았어요.');
+    hush();
+    const u = new SpeechSynthesisUtterance(text.replace(/·/g, ' '));
+    if (voice) u.voice = voice;
+    u.lang = 'ko-KR'; u.rate = 0.95;
+    synth.speak(u);
   }
   function show(out) {
     $('answer').hidden = false;
@@ -83,42 +89,87 @@
     show(out);
     try { await save(); $('text').value = ''; } catch (e) { show({ reply: '저장하지 못했어요. 휴대폰 저장 공간을 확인해 주세요.' }); return; }
     render();
-    if (byVoice && settings.speak) speakOut(out.reply);
+    // 소리 답은 말로 시작한 때에만. 집중 시간에는 화면으로만 답한다.
+    if (byVoice && settings.voiceReply && !inFocus(new Date().toTimeString().slice(0, 5))) speakOut(out.reply);
   }
   $('form').onsubmit = (e) => { e.preventDefault(); submit($('text').value, false); };
   $('text').onkeydown = (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); $('form').requestSubmit(); } };
 
-  // ---------- 음성 입력: 기기 안 인식만 사용. 서버로 보내는 인식은 켜지 않는다. ----------
+  // ---------- 음성 입력 (휴대폰 브라우저의 음성인식) ----------
+  // 음성은 인식 회사 서버에서 처리될 수 있다. 앱은 소리를 저장하지 않고, 최종 글자만 받는다.
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-  const local = { langs: ['ko-KR'], processLocally: true };
-  const useKeyboard = () => { note('이 휴대폰에서는 아래 칸을 누른 뒤, 자판의 마이크를 눌러 말해 주세요.'); $('text').focus(); };
-  let rec = null;
-  $('mic').onclick = async () => {
-    if (rec) return rec.stop();
-    if (!SR || !SR.available) return useKeyboard();
-    try {
-      let status = await SR.available(local);
-      if (status === 'downloadable' || status === 'downloading') {
-        note('기기 안 한국어 음성인식을 준비하고 있어요…');
-        if (await SR.install(local)) status = await SR.available(local);
-      }
-      if (status !== 'available') return useKeyboard();
-      rec = new SR();
-      rec.lang = 'ko-KR'; rec.processLocally = true;
-      if (rec.processLocally !== true) { rec = null; return useKeyboard(); }
-      rec.onresult = (e) => submit(e.results[0][0].transcript, true);
-      rec.onerror = () => useKeyboard();
-      rec.onend = () => { rec = null; $('mic').classList.remove('on'); };
-      rec.start();
-      $('mic').classList.add('on');
-      note('듣고 있어요. 말씀하세요.');
-    } catch (e) { rec = null; useKeyboard(); }
+  const useKeyboard = (why) => { note(`${why} 아래 칸을 누른 뒤 자판의 마이크로 말하거나 적어 주세요.`); $('text').focus(); };
+  const ERRORS = {
+    'not-allowed': '마이크 권한이 꺼져 있어요. 주소창 왼쪽 표시 또는 앱 정보의 권한에서 마이크를 허용해 주세요.',
+    'service-not-allowed': '이 휴대폰에서 음성인식이 막혀 있어요.',
+    'audio-capture': '마이크를 찾지 못했어요.',
+    'no-speech': '아무 말도 못 들었어요. 버튼을 다시 눌러 주세요.',
+    network: '인터넷 연결 때문에 말을 알아듣지 못했어요.',
+    'language-not-supported': '이 휴대폰은 한국어 음성인식을 지원하지 않아요.',
   };
+  let session = null;
+  let last = { text: '', at: 0 };
+  function micState(on) {
+    $('mic').classList.toggle('on', on);
+    $('mic').querySelector('b').textContent = on ? '듣고 있어요' : '눌러서 말하기';
+    $('cancel').hidden = !on;
+  }
+  function finish(s) {
+    if (session !== s) return;
+    session = null;
+    clearTimeout(s.timer);
+    micState(false);
+    if (s.cancelled) return note('말하기를 취소했어요. 적지 않았어요.');
+    if (s.error && !s.final) return useKeyboard(ERRORS[s.error] || '말을 알아듣지 못했어요.');
+    const text = s.final.trim();
+    if (!text) return note('아무 말도 못 들었어요. 버튼을 다시 눌러 주세요.');
+    // 같은 결과가 연달아 오면 한 번만 적는다.
+    if (text === last.text && Date.now() - last.at < 4000) return;
+    last = { text, at: Date.now() };
+    note(`들은 말: ${Core.mask(text, state.aliases)}`);
+    submit(text, true);
+  }
+  function listen() {
+    hush();
+    if (!SR) return useKeyboard('이 브라우저는 음성인식을 지원하지 않아요.');
+    if (navigator.onLine === false) return useKeyboard('인터넷이 끊겨 있어 음성인식을 쓸 수 없어요.');
+    const s = { final: '', error: '', cancelled: false };
+    try {
+      s.rec = new SR();
+      s.rec.lang = 'ko-KR';
+      s.rec.continuous = false;
+      s.rec.interimResults = true;
+      s.rec.maxAlternatives = 1;
+      s.rec.onresult = (e) => {
+        if (session !== s) return;
+        let fin = '', interim = '';
+        for (const r of Array.from(e.results)) (r.isFinal ? (fin += r[0].transcript) : (interim += r[0].transcript));
+        if (fin) s.final = fin;
+        note(Core.mask(fin || interim, state.aliases));
+      };
+      s.rec.onerror = (e) => { s.error = e.error || 'unknown'; finish(s); };
+      s.rec.onend = () => finish(s);
+      session = s;
+      s.rec.start();
+    } catch (e) { session = null; return useKeyboard('음성인식을 시작하지 못했어요.'); }
+    s.timer = setTimeout(() => { if (session !== s) return; try { s.rec.stop(); } catch (e) {} setTimeout(() => finish(s), 2000); }, 20000);
+    micState(true);
+    note('말씀하세요. 처음이면 마이크 허용을 눌러 주세요.');
+  }
+  $('mic').onclick = () => {
+    if (session) { try { session.rec.stop(); } catch (e) {} return; }
+    if (!settings.voiceOk) { $('consent').hidden = false; return; }
+    listen();
+  };
+  $('agree').onclick = () => { settings.voiceOk = true; $('consent').hidden = true; listen(); save(); };
+  $('later').onclick = () => { $('consent').hidden = true; useKeyboard('알겠어요.'); };
+  $('cancel').onclick = () => { const s = session; if (!s) return; s.cancelled = true; try { s.rec.abort(); } catch (e) {} finish(s); };
+  document.addEventListener('visibilitychange', () => { if (document.hidden && session) $('cancel').onclick(); });
 
   // ---------- 설정·알림 ----------
-  for (const id of ['speak', 'notify']) $(id).checked = settings[id];
+  for (const id of ['voiceReply', 'notify']) $(id).checked = settings[id];
   for (const id of ['ntime', 'f1', 'f2']) $(id).value = settings[id];
-  for (const id of ['speak', 'notify', 'ntime', 'f1', 'f2']) {
+  for (const id of ['voiceReply', 'notify', 'ntime', 'f1', 'f2']) {
     $(id).onchange = async () => {
       settings[id] = $(id).type === 'checkbox' ? $(id).checked : $(id).value;
       if (id === 'notify' && settings.notify) {
@@ -228,7 +279,12 @@
     await reg.showNotification(PUBLIC_MSG, { tag: 'test', vibrate: [200], icon: 'icon-192.png' });
     show({ reply: '시험 알림을 보냈어요. 알림창과 잠금화면을 확인해 주세요.' });
   };
-  if (navigator.serviceWorker) navigator.serviceWorker.register('sw.js').catch(() => note('오프라인 준비를 하지 못했어요.'));
+  if (navigator.serviceWorker) {
+    const had = !!navigator.serviceWorker.controller;
+    navigator.serviceWorker.addEventListener('controllerchange', () => { if (had) $('update').hidden = false; });
+    navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then((reg) => document.addEventListener('visibilitychange', () => { if (!document.hidden) reg.update().catch(() => {}); })).catch(() => note('오프라인 준비를 하지 못했어요.'));
+  }
+  $('update').onclick = () => location.reload();
 
   render();
   document.addEventListener('visibilitychange', () => { if (!document.hidden) { render(); tick(); } });
