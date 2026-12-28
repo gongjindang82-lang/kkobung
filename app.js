@@ -1,5 +1,9 @@
 'use strict';
 (async function () {
+  // 가족이 보낸 설정 링크: # 뒤의 내용은 서버로 가지 않는다. 읽자마자 주소에서 지운다.
+  const inApp = /KAKAOTALK/i.test(navigator.userAgent);
+  let setupHash = location.hash.startsWith('#setup=') ? location.hash : '';
+  if (setupHash && !inApp) history.replaceState(null, '', location.pathname + location.search);
   const $ = (id) => document.getElementById(id);
   const PUBLIC_MSG = '꼬붕이가 할 말이 있어요';
 
@@ -45,7 +49,10 @@
     return li;
   }
   const fill = (id, items, empty) => $(id).replaceChildren(...(items.length ? items : empty ? [item(empty)] : []));
-  const run = async (op) => { state.pending = null; show(Core.applyOp(state, Object.assign({}, op), new Date())); await save(); render(); };
+  const run = async (op) => {
+    if (op.kind === 'name') { const work = copy(state); work.pending = null; return settle(work, Core.applyOp(work, Object.assign({}, op), new Date()), false); }
+    state.pending = null; show(Core.applyOp(state, Object.assign({}, op), new Date())); await save(); render();
+  };
 
   let view = 'home';
   let tab = 'date';
@@ -173,14 +180,90 @@
   const note = (t) => { $('micnote').textContent = t; };
   $('read').onclick = () => speakOut($('reply').textContent);
 
+  // ---------- 저장 전 확인 ----------
+  // 말한 것은 사본에서 먼저 해석한다. 기록이 바뀌는 경우에는 '등록하기'를 눌러야 저장한다.
+  const copy = (x) => JSON.parse(JSON.stringify(x));
+  let draft = null;
+  const changed = (next) => { const old = new Map(state.records.map((r) => [r.id, JSON.stringify(r)])); return next.records.filter((r) => old.get(r.id) !== JSON.stringify(r)); };
+  const speakIf = (byVoice, text) => { if (byVoice && settings.voiceReply && !inFocus(new Date().toTimeString().slice(0, 5))) speakOut(text); };
+  function adopt(next) { for (const k of ['subjects', 'pending', 'context', 'lastIds', 'aliases']) state[k] = next[k]; }
+  function closeDraft() { draft = null; $('draft').hidden = true; $('draftlist').replaceChildren(); $('draftchoices').replaceChildren(); }
+  const DRAFT_HINT = '아직 저장하지 않았어요.';
+  function draftRow(r, isNew) {
+    const t = today(), li = el('li');
+    if (r.type === 'insurance') { li.append(el('b', isNew ? '보험' : '바꿀 보험'), el('span', ' ' + r.text)); return li; }
+    const state_ = r.status === 'cancelled' ? '지우기' : r.status === 'done' ? '완료' : isNew ? '' : '바꾸기';
+    li.append(el('small', `${state_ ? state_ + ' · ' : ''}${r.subject === '나' ? '내 것' : r.subject || '대상 없음'} · ${Core.TYPE_NAME[r.type]}${r.time ? ' · ' + Core.timeLabel(r.time) : ''}`));
+    li.append(el('b', r.text));
+    if (r.type !== 'shopping') {
+      const box = el('small', r.date ? `${r.date.slice(0, 4) === t.slice(0, 4) ? '' : r.date.slice(0, 4) + '년 '}${Core.label(r.date)}${r.guessed ? ' (날짜 말 안 해서 오늘)' : ''} ` : '날짜 없음 ');
+      const input = el('input'); input.type = 'date'; input.value = r.date || ''; input.setAttribute('aria-label', '날짜 고치기');
+      input.onchange = () => { r.date = input.value || null; r.guessed = false; if (r.needs === 'date' && r.date) { r.needs = null; if (draft.next.pending && draft.next.pending.id === r.id) draft.next.pending = null; draft.out = { reply: '', choices: [] }; } drawDraft(); };
+      box.append(input); li.append(box);
+    }
+    return li;
+  }
+  function drawDraft() {
+    const rows = changed(draft.next), old = new Set(state.records.map((r) => r.id));
+    const fresh = rows.some((r) => !old.has(r.id));
+    const ask = (draft.out.reply || '').split('\n').filter((l) => /\?$|요\?/.test(l)).join('\n');
+    $('draft').hidden = false;
+    $('draftmsg').textContent = `${fresh ? '이대로 등록할까요?' : '이렇게 바꿀까요?'}\n${DRAFT_HINT}${ask ? '\n' + ask : ''}`;
+    $('draftok').textContent = fresh ? '등록하기' : '바꾸기';
+    $('draftlist').replaceChildren(...rows.map((r) => draftRow(r, !old.has(r.id))));
+    $('draftchoices').replaceChildren(...(draft.out.choices || []).map((c) => button(c.label, () => {
+      const work = draft.next; work.pending = null;
+      draft.out = Core.applyOp(work, Object.assign({}, c.op), new Date());
+      draft.out.choices = draft.out.choices || [];
+      drawDraft();
+    })));
+  }
+  // 해석 결과를 보고: 기록이 그대로면 바로 답하고, 달라지면 확인을 받는다.
+  async function settle(work, out, byVoice) {
+    if (!changed(work).length) {
+      adopt(work); show(out); speakIf(byVoice, out.reply);
+      try { await save(); } catch (e) { show({ reply: '저장하지 못했어요. 휴대폰 저장 공간을 확인해 주세요.' }); }
+      render(); return;
+    }
+    $('answer').hidden = true; $('flash').hidden = true;
+    draft = { next: work, out };
+    drawDraft();
+    speakIf(byVoice, `${$('draftmsg').textContent.split('\n')[0]} ${changed(work).map((r) => r.text).join(', ')}`);
+    $('draft').scrollIntoView({ block: 'nearest' });
+  }
+  async function commit() {
+    if (!draft) return;
+    const d = draft, rows = changed(d.next);
+    closeDraft();
+    const before = copy(state);
+    for (const r of rows) { const i = state.records.findIndex((x) => x.id === r.id); if (i < 0) state.records.push(r); else state.records[i] = r; }
+    adopt(d.next);
+    try { await save(); } catch (e) { Object.assign(state, before); draft = d; drawDraft(); return note('저장하지 못했어요. 휴대폰 저장 공간을 확인해 주세요.'); }
+    render();
+    show({ reply: `저장했어요.\n${rows.map((r) => '· ' + (r.type === 'insurance' ? r.text : Core.hit(r, today()))).join('\n')}` });
+    note('');
+  }
+  $('draftok').onclick = commit;
+  $('draftno').onclick = () => { closeDraft(); note('취소했어요. 저장하지 않았어요.'); };
+  $('draftagain').onclick = () => { closeDraft(); note(''); $('mic').onclick(); };
+
   async function submit(text, byVoice) {
     if (!text.trim()) return;
-    const out = Core.handle(text, state, new Date());
-    show(out);
-    try { await save(); $('text').value = ''; } catch (e) { show({ reply: '저장하지 못했어요. 휴대폰 저장 공간을 확인해 주세요.' }); return; }
-    render();
-    // 소리 답은 말로 시작한 때에만. 집중 시간에는 화면으로만 답한다.
-    if (byVoice && settings.voiceReply && !inFocus(new Date().toTimeString().slice(0, 5))) speakOut(out.reply);
+    $('text').value = '';
+    if (draft) {
+      if (/^(응|네|넵|예|맞아|맞아요|그래|등록해\s?줘?|저장해\s?줘?)[.!]?$/.test(text.trim()) && !draft.next.pending) return note('‘등록하기’ 버튼을 눌러 주세요.');
+      // 확인 중에 되물은 것(누구, 언제)에 답하면 저장 전 내용만 고친다.
+      if (draft.next.pending) {
+        const work = copy(draft.next), ids = new Set(work.records.map((r) => r.id));
+        const out = Core.handle(text, work, new Date());
+        if (work.records.every((r) => ids.has(r.id)) && JSON.stringify(work.records) !== JSON.stringify(draft.next.records)) { draft = { next: work, out }; return drawDraft(); }
+      }
+    }
+    const work = copy(state);
+    const out = Core.handle(text, work, new Date());
+    // 새로 적는 말이면 앞의 미확인 내용은 버린다. 질문은 그대로 둔다.
+    if (draft && changed(work).length) closeDraft();
+    await settle(work, out, byVoice);
   }
   $('form').onsubmit = (e) => { e.preventDefault(); submit($('text').value, false); };
   $('text').onkeydown = (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); $('form').requestSubmit(); } };
@@ -197,6 +280,8 @@
     network: '인터넷 연결 때문에 말을 알아듣지 못했어요.',
     'language-not-supported': '이 휴대폰은 한국어 음성인식을 지원하지 않아요.',
   };
+  const QUIET = 4000; // 마지막 말 뒤에 기다리는 시간
+  const MAX_SEGMENTS = 8, MAX_TOTAL = 60000; // 끝없이 다시 듣지 않는다
   let session = null;
   let last = { text: '', at: 0 };
   function micState(on) {
@@ -204,53 +289,83 @@
     $('mic').querySelector('b').textContent = on ? '듣고 있어요' : '눌러서 말하기';
     $('cancel').hidden = !on;
   }
+  function addPart(s) {
+    const t = (s.final || s.interim).trim();
+    s.final = s.interim = '';
+    if (!t) return;
+    const prev = s.parts[s.parts.length - 1];
+    if (prev === t) return;
+    // 앞 내용을 포함해서 다시 돌려주는 휴대폰도 있다.
+    if (prev && t.startsWith(prev)) s.parts[s.parts.length - 1] = t; else s.parts.push(t);
+  }
   function finish(s) {
     if (session !== s) return;
     session = null;
-    clearTimeout(s.timer);
+    clearTimeout(s.quiet); clearTimeout(s.total);
     micState(false);
     if (s.cancelled) return note('말하기를 취소했어요. 적지 않았어요.');
-    if (s.error && !s.final) return useKeyboard(ERRORS[s.error] || '말을 알아듣지 못했어요.');
-    const text = s.final.trim();
-    if (!text) return note('아무 말도 못 들었어요. 버튼을 다시 눌러 주세요.');
-    // 같은 결과가 연달아 오면 한 번만 적는다.
+    addPart(s);
+    const text = s.parts.join(' ').trim();
+    if (!text) return s.error && s.error !== 'aborted' ? useKeyboard(ERRORS[s.error] || '말을 알아듣지 못했어요.') : note('아무 말도 못 들었어요. 버튼을 다시 눌러 주세요.');
+    // 같은 결과가 연달아 오면 한 번만 처리한다.
     if (text === last.text && Date.now() - last.at < 4000) return;
     last = { text, at: Date.now() };
-    note(`들은 말: ${Core.display(text, state)}`);
+    note(`들은 말: ${Core.display(text, state)}${s.error && s.error !== 'aborted' ? '\n(중간에 끊겼어요. 빠진 말이 있으면 다시 말해 주세요.)' : ''}`);
     submit(text, true);
+  }
+  // 그만 듣기: 지금까지 들은 것으로 처리한다.
+  function wrapUp(s) {
+    if (session !== s) return;
+    s.done = true;
+    note('알아듣는 중이에요…');
+    try { s.rec.stop(); } catch (e) {}
+    setTimeout(() => finish(s), 2000);
+  }
+  function segment(s) {
+    if (session !== s || s.done) return finish(s);
+    const rec = new SR();
+    s.rec = rec;
+    s.segments++;
+    rec.lang = 'ko-KR';
+    rec.continuous = false;
+    rec.interimResults = true;
+    rec.maxAlternatives = 5;
+    rec.onresult = (e) => {
+      if (session !== s || s.rec !== rec) return;
+      let fin = '', interim = '';
+      for (const r of Array.from(e.results)) {
+        if (r.isFinal) fin += Core.pickAlternative(Array.from(r, (a) => a.transcript), state);
+        else interim += r[0].transcript;
+      }
+      s.final = fin; s.interim = interim; s.heard = Date.now();
+      note(`듣는 중: ${Core.display(s.parts.concat(fin || interim).join(' '), state)}`);
+      clearTimeout(s.quiet);
+      s.quiet = setTimeout(() => wrapUp(s), QUIET);
+    };
+    rec.onerror = (e) => { if (session === s && s.rec === rec && !(e.error === 'no-speech' && s.parts.length)) s.error = e.error || 'unknown'; };
+    rec.onend = () => {
+      if (session !== s || s.rec !== rec) return;
+      addPart(s);
+      // 휴대폰이 잠깐 쉰 사이에 스스로 끝내면, 4초 안에서는 다시 이어 듣는다.
+      const more = !s.done && !s.error && s.parts.length && s.segments < MAX_SEGMENTS && Date.now() - s.heard < QUIET && Date.now() - s.started < MAX_TOTAL;
+      if (!more) return finish(s);
+      setTimeout(() => { try { segment(s); } catch (e) { finish(s); } }, 150);
+    };
+    rec.start();
   }
   function listen() {
     hush();
     if (!SR) return useKeyboard('이 브라우저는 음성인식을 지원하지 않아요.');
     if (navigator.onLine === false) return useKeyboard('인터넷이 끊겨 있어 음성인식을 쓸 수 없어요.');
-    const s = { final: '', error: '', cancelled: false };
-    try {
-      s.rec = new SR();
-      s.rec.lang = 'ko-KR';
-      s.rec.continuous = false;
-      s.rec.interimResults = true;
-      s.rec.maxAlternatives = 5;
-      s.rec.onresult = (e) => {
-        if (session !== s) return;
-        let fin = '', interim = '';
-        for (const r of Array.from(e.results)) {
-          if (r.isFinal) fin += Core.pickAlternative(Array.from(r, (a) => a.transcript), state);
-          else interim += r[0].transcript;
-        }
-        if (fin) s.final = fin;
-        note(Core.display(fin || interim, state));
-      };
-      s.rec.onerror = (e) => { s.error = e.error || 'unknown'; finish(s); };
-      s.rec.onend = () => finish(s);
-      session = s;
-      s.rec.start();
-    } catch (e) { session = null; return useKeyboard('음성인식을 시작하지 못했어요.'); }
-    s.timer = setTimeout(() => { if (session !== s) return; try { s.rec.stop(); } catch (e) {} setTimeout(() => finish(s), 2000); }, 20000);
+    const s = { parts: [], final: '', interim: '', error: '', cancelled: false, done: false, segments: 0, started: Date.now(), heard: 0 };
+    session = s;
+    try { segment(s); } catch (e) { session = null; return useKeyboard('음성인식을 시작하지 못했어요.'); }
+    s.total = setTimeout(() => wrapUp(s), MAX_TOTAL);
     micState(true);
-    note('말씀하세요. 처음이면 마이크 허용을 눌러 주세요.');
+    note('듣고 있어요. 다 말하고 잠시 기다리거나 마이크를 한 번 더 누르세요.');
   }
   $('mic').onclick = () => {
-    if (session) { try { session.rec.stop(); } catch (e) {} return; }
+    if (session) return wrapUp(session);
     if (!settings.voiceOk) { $('consent').hidden = false; return; }
     listen();
   };
@@ -376,21 +491,23 @@
     show({ reply: `별칭 ${list.length}개를 저장했어요.${changed ? ` 기존 기록 ${changed}건도 별칭으로 바꿨어요.` : ''}` });
   };
 
-  const SETTING_KEYS = { voiceReply: 'boolean', momMode: 'boolean', ntime: 'string', f1: 'string', f2: 'string' };
+  const SETTING_KEYS = Core.SETTING_KEYS;
   let incoming = null;
   const closePreview = () => { incoming = null; $('setpreview').hidden = true; $('setlist').replaceChildren(); $('setimport').value = ''; };
+  async function applySettings({ aliases, fixes, settings: chosen }) {
+    Object.assign(settings, chosen);
+    for (const [k, type] of Object.entries(SETTING_KEYS)) { if (type === 'boolean') $(k).checked = settings[k]; else $(k).value = settings[k]; }
+    const merged = state.fixes.filter((f) => !fixes.some((g) => g.from === f.from)).concat(fixes);
+    closeDraft();
+    return useAliases(Core.mergeAliases(state.aliases, aliases), merged);
+  }
   $('setimport').onchange = async () => {
     const file = $('setimport').files[0];
     if (!file) return;
     try {
-      const data = JSON.parse(await file.text());
-      const str = (x) => typeof x === 'string' && x.trim().length > 0;
-      if (data.app !== 'kkobung-settings' || !Array.isArray(data.aliases) || !data.aliases.every((a) => str(a.alias) && Array.isArray(a.names) && a.names.length && a.names.every((n) => str(n) && n.replace(/\s/g, '').length > 1))) throw new Error('형식');
-      const fixes = (data.fixes || []).filter((f) => str(f.from) && str(f.to) && f.from.length > 1);
-      const chosen = {};
-      for (const [k, type] of Object.entries(SETTING_KEYS)) if (data.settings && typeof data.settings[k] === type) chosen[k] = data.settings[k];
-      incoming = { aliases: data.aliases, fixes, settings: chosen };
-      const rows = data.aliases.map((a) => `${a.names.join(', ')} → ${a.alias}`);
+      incoming = Core.readSettings(JSON.parse(await file.text()));
+      const { aliases, fixes, settings: chosen } = incoming;
+      const rows = aliases.map((a) => `${a.names.join(', ')} → ${a.alias}`);
       if (fixes.length) rows.push(`말 바꿈 ${fixes.length}개`);
       if ('voiceReply' in chosen) rows.push(`음성 답변 ${chosen.voiceReply ? '켜기' : '끄기'}`);
       if ('momMode' in chosen) rows.push(`엄마 화면 모드 ${chosen.momMode ? '켜기' : '끄기'}`);
@@ -402,19 +519,53 @@
   $('setcancel').onclick = closePreview;
   $('setapply').onclick = async () => {
     if (!incoming) return;
-    const { aliases, fixes, settings: chosen } = incoming;
-    Object.assign(settings, chosen);
-    for (const [k, type] of Object.entries(SETTING_KEYS)) { if (type === 'boolean') $(k).checked = settings[k]; else $(k).value = settings[k]; }
-    const merged = state.fixes.filter((f) => !fixes.some((g) => g.from === f.from)).concat(fixes);
-    const changed = await useAliases(Core.mergeAliases(state.aliases, aliases), merged);
+    const n = await applySettings(incoming);
     closePreview();
-    show({ reply: `설정을 적용했어요. 별칭 ${state.aliases.length}개.${changed ? ` 기존 기록 ${changed}건의 이름을 별칭으로 바꿨어요.` : ''}` });
+    show({ reply: `설정을 적용했어요. 별칭 ${state.aliases.length}개.${n ? ` 기존 기록 ${n}건의 이름을 별칭으로 바꿨어요.` : ''}` });
   };
-  $('setexport').onclick = () => {
+  const exported = () => {
     const chosen = {};
     for (const k of Object.keys(SETTING_KEYS)) chosen[k] = settings[k];
-    download(`꼬붕_설정_개인용_${today()}.json`, 'application/json', JSON.stringify({ app: 'kkobung-settings', version: 1, aliases: state.aliases, fixes: state.fixes, settings: chosen }, null, 1));
+    return { app: 'kkobung-settings', version: 1, aliases: state.aliases, fixes: state.fixes, settings: chosen };
   };
+  $('linkmake').onclick = async () => {
+    if (!state.aliases.length) return show({ reply: '먼저 별칭을 등록하거나 설정 파일을 가져와 주세요.' });
+    $('linktext').value = await Core.makeLink(location.origin + location.pathname, exported());
+    $('linkbox').hidden = false;
+  };
+  $('linkcopy').onclick = async () => { try { await navigator.clipboard.writeText($('linktext').value); show({ reply: '링크를 복사했어요. 엄마에게만 보내 주세요.' }); } catch (e) { $('linktext').select(); show({ reply: '길게 눌러 직접 복사해 주세요.' }); } };
+  $('linkclose').onclick = () => { $('linktext').value = ''; $('linkbox').hidden = true; };
+
+  // 엄마 휴대폰: 링크로 열면 한 번만 누르면 적용된다.
+  let fromLink = null;
+  const setupClose = () => { fromLink = null; $('setup').hidden = true; };
+  async function openSetup(hash) {
+    if (!hash) return;
+    if (view !== 'home') open('home');
+    $('setup').hidden = false;
+    if (inApp) {
+      $('setupmsg').textContent = '카카오톡 안에서는 저장이 따로 돼요.\nChrome에서 열어 주세요.';
+      $('setupok').textContent = 'Chrome에서 열기';
+      $('setupok').onclick = () => { location.href = 'kakaotalk://web/openExternal?url=' + encodeURIComponent(location.origin + location.pathname + hash); };
+      return;
+    }
+    try {
+      fromLink = await Core.readLink(hash);
+      $('setupmsg').textContent = `가족이 보낸 설정이에요.\n이름 ${fromLink.aliases.length}명을 알아들을 수 있게 해요.\n적어 둔 것은 지우지 않아요.`;
+      $('setupok').hidden = false;
+    } catch (e) { $('setupmsg').textContent = '설정 링크가 잘렸거나 맞지 않아요. 가족에게 다시 보내 달라고 해 주세요.'; $('setupok').hidden = true; }
+  }
+  $('setupok').onclick = async () => {
+    if (!fromLink) return;
+    const data = fromLink;
+    setupClose();
+    await applySettings(data);
+    show({ reply: '설정이 끝났어요. 이제 마이크를 누르고 말씀하세요.' });
+  };
+  $('setupno').onclick = setupClose;
+  addEventListener('hashchange', () => { if (!location.hash.startsWith('#setup=')) return; const h = location.hash; if (!inApp) history.replaceState(history.state, '', location.pathname + location.search); openSetup(h); });
+
+  $('setexport').onclick = () => download(`꼬붕_설정_개인용_${today()}.json`, 'application/json', JSON.stringify(exported(), null, 1));
 
   $('ntest').onclick = async () => {
     if (!('Notification' in window) || (await Notification.requestPermission()) !== 'granted') return show({ reply: '알림 권한이 없어요.' });
@@ -429,8 +580,10 @@
   }
   $('update').onclick = () => location.reload();
 
-  history.replaceState({ view: 'home' }, '');
+  history.replaceState({ view: 'home' }, '', inApp && setupHash ? location.href : location.pathname + location.search);
   render();
+  openSetup(setupHash);
+  setupHash = '';
   // 가족이 기록을 고치는 중에는 화면을 다시 그리지 않는다(입력하던 것이 사라지지 않게).
   document.addEventListener('visibilitychange', () => { if (!document.hidden) { if (view !== 'family') render(); tick(); } });
   document.body.dataset.ready = '1';

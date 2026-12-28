@@ -18,6 +18,11 @@
 
   <section id="home" class="view">
     <button id="heard" class="wide" type="button" hidden>🔔 오늘 할 말 듣기</button>
+    <div id="setup" class="panel" hidden>
+      <p id="setupmsg"></p>
+      <button id="setupok" class="primary" type="button">적용하기</button>
+      <button id="setupno" type="button">아니요</button>
+    </div>
     <button id="mic" type="button" aria-label="말하기"><span>🎤</span><b>눌러서 말하기</b></button>
     <button id="cancel" class="wide" type="button" hidden>말하기 취소</button>
     <p id="micnote" role="status"></p>
@@ -27,6 +32,14 @@
       <p>주민번호처럼 꼭 필요하지 않은 정보는 말하지 마세요.</p>
       <button id="agree" type="button">알겠어요, 말하기</button>
       <button id="later" type="button">말하지 않고 적을게요</button>
+    </div>
+    <div id="draft" class="panel" aria-live="polite" hidden>
+      <p id="draftmsg"></p>
+      <ul id="draftlist"></ul>
+      <div id="draftchoices"></div>
+      <button id="draftok" class="primary" type="button">등록하기</button>
+      <button id="draftagain" type="button">다시 말하기</button>
+      <button id="draftno" type="button">취소</button>
     </div>
     <div id="answer" aria-live="polite" hidden>
       <p id="reply"></p>
@@ -75,6 +88,13 @@
         <button id="setcancel" type="button">그만두기</button>
       </div>
       <button id="setexport" type="button">지금 설정만 파일로 내보내기</button>
+      <button id="linkmake" type="button">엄마 휴대폰용 설정 링크 만들기</button>
+      <div id="linkbox" hidden>
+        <p class="hint">이 링크를 가진 사람은 이름을 볼 수 있어요. 엄마에게만 1:1로 보내고 단체방·게시판에는 올리지 마세요. 보낸 메신저와 인터넷 방문 기록에는 남을 수 있어요.</p>
+        <textarea id="linktext" rows="3" readonly></textarea>
+        <button id="linkcopy" type="button">링크 복사</button>
+        <button id="linkclose" type="button">닫기</button>
+      </div>
     </details>
 
     <details><summary>전체 기록 확인·고치기</summary>
@@ -125,7 +145,7 @@
         <li>말을 알아듣는 것은 정해진 규칙으로 해요. 틀리게 분류되면 ‘전체 기록 확인·고치기’에서 바꿔 주세요.</li>
         <li>보험은 말한 내용만 적어요. 약관이나 실제 지급 여부는 확인하지 않아요.</li>
       </ul>
-      <p class="hint">앱 버전 3.0</p>
+      <p class="hint">앱 버전 4.0</p>
     </details>
   </section>
 </main>

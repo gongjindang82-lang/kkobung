@@ -45,6 +45,8 @@
       if (past) { if (diff > 0) diff -= 7; } else if (diff < 0) diff += 7;
       return addDays(today, diff);
     });
+    take(/(\d{4})\s?년\s?(\d{1,2})\s?월\s?(\d{1,2})\s?일/, (m) => ymd(+m[1], m[2] - 1, +m[3]));
+    take(/작년\s?(\d{1,2})\s?월\s?(\d{1,2})\s?일/, (m) => ymd(+today.slice(0, 4) - 1, m[1] - 1, +m[2]));
     take(/(\d{1,2})\s?월\s?(\d{1,2})\s?일/, (m) => {
       const y = +today.slice(0, 4); let v = ymd(y, m[1] - 1, +m[2]);
       if (!past && diffDays(today, v) > 0) v = ymd(y + 1, m[1] - 1, +m[2]);
@@ -59,7 +61,7 @@
       else if (!w) { if (!past && ymd(y, mo, day) < today) mo += 1; if (past && ymd(y, mo, day) > today) mo -= 1; }
       return ymd(y, mo, day);
     });
-    if (!date && /며칠|다음\s?주|담주|이번\s?주|다음\s?달|월말|월초|주말/.test(rest)) uncertain = true;
+    if (!date && /며칠|다음\s?주|담주|이번\s?주|지난\s?주|저번\s?주|다음\s?달|지난\s?달|저번\s?달|월말|월초|주말|얼마\s?전/.test(rest)) uncertain = true;
 
     const tm = rest.match(/(오전|오후|아침|점심|저녁|밤|새벽|낮)?\s?(\d{1,2}|열한|열두|열|한|두|세|네|다섯|여섯|일곱|여덟|아홉)\s?시(?!간)(\s?(반|(\d{1,2})\s?분))?(에)?/);
     if (tm) {
@@ -115,7 +117,7 @@
     for (const a of add || []) {
       for (const o of out) if (o.alias !== a.alias) o.names = o.names.filter((n) => !a.names.includes(n));
       const hit = out.find((o) => o.alias === a.alias);
-      if (hit) hit.names = [...new Set(hit.names.concat(a.names))];
+      if (hit) hit.names = [...new Set(a.names.concat(hit.names))];
       else out.push({ alias: a.alias, names: a.names.slice() });
     }
     return out.filter((a) => a.names.length);
@@ -134,7 +136,7 @@
   // 보험 기록용: 잘못 들린 이름만 대표 이름(첫 번째)으로 바로잡고 실명은 그대로 둔다.
   function canonical(text, aliases) {
     const pairs = [];
-    (aliases || []).forEach((a) => a.names.slice(1).forEach((n) => { if (!a.names[0].includes(n)) pairs.push([n, a.names[0]]); }));
+    (aliases || []).forEach((a) => a.names.slice(1).forEach((n) => pairs.push([n, a.names[0]])));
     return replaceNames(text, pairs);
   }
   // 직접 정한 말 바꿈(잘못 들리는 낱말 → 바른 낱말)
@@ -853,7 +855,7 @@
       if (!subject && k.type === 'work') subject = who;
       if (subject) who = subject;
       let date = w.date, guessed = false;
-      if (!date && (k.type === 'work' || k.type === 'health')) { date = carry || today; guessed = !carry; }
+      if (!date && !w.uncertain && (k.type === 'work' || k.type === 'health' || k.type === 'memo')) { date = carry || today; guessed = !carry; }
       if (!date && w.time) date = today;
       if (w.date) carry = w.date;
       const base = { type: k.type, text: shown(clause), original: clause, date, time: w.time, subject, status: 'open', appointment: !!k.appointment, needs: null };
@@ -924,5 +926,34 @@
     return best;
   }
 
-  return { handle, applyOp, mask, canonical, display, pickAlternative, parseAliases, mergeAliases, parseFixes, applyAliases, similarName, parseWhen, splitClauses, findSubject, dayList, overdue, line, hit, label, timeLabel, kstToday, addDays, koNum, won, parseInsurance, TYPE_NAME };
+  // ---------- 개인 설정 (파일·링크 공통) ----------
+  const SETTING_KEYS = { voiceReply: 'boolean', momMode: 'boolean', ntime: 'string', f1: 'string', f2: 'string' };
+  function readSettings(data) {
+    const str = (x) => typeof x === 'string' && x.trim().length > 0;
+    if (!data || data.app !== 'kkobung-settings' || !Array.isArray(data.aliases) || !data.aliases.every((a) => str(a.alias) && Array.isArray(a.names) && a.names.length && a.names.every((n) => str(n) && n.replace(/\s/g, '').length > 1))) throw new Error('형식');
+    const fixes = (Array.isArray(data.fixes) ? data.fixes : []).filter((f) => f && str(f.from) && str(f.to) && f.from.length > 1);
+    const chosen = {};
+    for (const [k, type] of Object.entries(SETTING_KEYS)) if (data.settings && typeof data.settings[k] === type) chosen[k] = data.settings[k];
+    return { aliases: data.aliases.map((a) => ({ alias: a.alias, names: a.names.slice() })), fixes, settings: chosen };
+  }
+  // 링크의 # 뒤는 서버로 전송되지 않는다. 암호화해도 열쇠가 같은 링크에 있으므로 링크를 가진 사람은 읽을 수 있다.
+  const b64 = (u8) => btoa(String.fromCharCode(...u8)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  const unb64 = (s) => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
+  async function makeLink(base, data) {
+    const c = globalThis.crypto, raw = c.getRandomValues(new Uint8Array(32)), iv = c.getRandomValues(new Uint8Array(12));
+    const key = await c.subtle.importKey('raw', raw, 'AES-GCM', false, ['encrypt']);
+    const body = new Uint8Array(await c.subtle.encrypt({ name: 'AES-GCM', iv }, key, new TextEncoder().encode(JSON.stringify(data))));
+    const all = new Uint8Array(12 + body.length); all.set(iv); all.set(body, 12);
+    return `${base}#setup=1.${b64(raw)}.${b64(all)}`;
+  }
+  async function readLink(hash) {
+    const m = String(hash).match(/#setup=1\.([\w-]+)\.([\w-]+)$/);
+    if (!m) throw new Error('링크');
+    const all = unb64(m[2]);
+    const key = await globalThis.crypto.subtle.importKey('raw', unb64(m[1]), 'AES-GCM', false, ['decrypt']);
+    const plain = await globalThis.crypto.subtle.decrypt({ name: 'AES-GCM', iv: all.slice(0, 12) }, key, all.slice(12));
+    return readSettings(JSON.parse(new TextDecoder().decode(plain)));
+  }
+
+  return { readSettings, makeLink, readLink, SETTING_KEYS, handle, applyOp, mask, canonical, display, pickAlternative, parseAliases, mergeAliases, parseFixes, applyAliases, similarName, parseWhen, splitClauses, findSubject, dayList, overdue, line, hit, label, timeLabel, kstToday, addDays, koNum, won, parseInsurance, TYPE_NAME };
 });
