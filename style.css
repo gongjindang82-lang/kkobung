@@ -70,3 +70,7 @@ h3{color:var(--main)}
 #draftok:disabled{opacity:.45}
 #draftagain{flex:2}
 body.barred main{padding-bottom:130px}
+
+.pick { display: flex; align-items: center; gap: 8px; }
+.pick input { width: 28px; height: 28px; margin: 0; }
+#picktools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 8px 0; }

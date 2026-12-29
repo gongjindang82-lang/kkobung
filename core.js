@@ -165,8 +165,19 @@
     // 이름 앞이 한글이 아닐 때만 바꾼다(낱말 속 우연한 일치 방지).
     return pairs.reduce((t, [n, to]) => t.replace(new RegExp('(^|[^가-힣])' + spaced(n), 'g'), (_m, pre) => pre + to), text);
   }
+  const LETTER_KO = { A: '에이', F: '에프', H: '에이치', J: '제이', K: '케이' };
+  function tidyLetters(text, aliases) {
+    let t = text.replace(/[\[({<]\s*([A-Za-z])\s*[\])}>]/g, '$1');
+    for (const a of aliases || []) {
+      if (!/^[A-Z]$/.test(a.alias)) continue;
+      const said = [a.alias, a.alias.toLowerCase(), LETTER_KO[a.alias]].filter(Boolean).join('|');
+      t = t.replace(new RegExp(`(^|\\s)(?:${said})(?=$|\\s|님|씨|어르신|할머니|할아버지|이가|가|는|이|한테|에게|랑|의|도|,|\\.|\\?)`, 'g'), (_m, pre) => pre + a.alias);
+    }
+    return t;
+  }
   function mask(text, aliases) {
     if (!aliases || !aliases.length || typeof text !== 'string') return text;
+    text = tidyLetters(text, aliases);
     const pairs = [];
     aliases.forEach((a) => a.names.forEach((n) => pairs.push([n, a.alias])));
     return replaceNames(text, pairs);
@@ -200,6 +211,19 @@
         const hit = names.find((x) => x.n.length === 3 && x.n[0] === w[0] && Array.from(x.n).filter((c, i) => c !== w[i]).length === 1);
         if (hit) return { heard: w, name: hit.n, alias: hit.alias };
       }
+    }
+    return nearShortName(text, names);
+  }
+
+  const jamo = (w) => Array.from(w).flatMap((c) => { const n = c.charCodeAt(0) - 0xac00; return n < 0 || n > 11171 ? [c, '', ''] : [Math.floor(n / 588), Math.floor((n % 588) / 28), n % 28]; });
+  const jamoDiff = (a, b) => { const x = jamo(a), y = jamo(b); return x.length === y.length ? x.filter((v, i) => v !== y[i]).length : 9; };
+  const COMMON = /^(경기|정리|전기|정기|공기|감기|장미|정말|청소|점심|병원|약국|내일|오늘|어제|언제|아침|저녁)$/;
+  function nearShortName(text, names) {
+    for (const word of text.split(/\s+/)) {
+      const m = word.replace(/[.,!?]/g, '').match(/^([가-힣]{2})(이가|이는|이를|이한테|한테|에게|님|씨|가|는)$/);
+      if (!m || COMMON.test(m[1]) || names.some((x) => x.n === m[1] || x.n === m[1] + m[2][0])) continue;
+      const hit = names.find((x) => x.n.length === 2 && jamoDiff(x.n, m[1]) === 1);
+      if (hit) return { heard: m[1], name: hit.n, alias: hit.alias };
     }
     return null;
   }
@@ -310,7 +334,7 @@
   }
   // 검색 답에 쓰는 줄: 누구 것인지와, 날짜를 말하지 않은 기록은 적은 날을 함께 보여 준다.
   function hit(r, today) {
-    const who = r.subject && !findSubject(r.text, [r.subject]) ? ` [${r.subject}]` : '';
+    const who = r.subject && !findSubject(r.text, [r.subject]) ? ` (${r.subject})` : '';
     const wrote = r.createdAt ? label(kstToday(new Date(r.createdAt))) : '';
     const note = !r.date && /health|work|memo/.test(r.type) ? ` (날짜 말 안 함 · ${wrote}에 적음)` : r.guessed ? ' (날짜 말 안 해서 적은 날)' : '';
     return line(r, today) + who + note;
@@ -670,11 +694,14 @@
   function isQuestion(t) {
     // '내일 3시에 알려줘'처럼 때를 정해 부탁하는 말만 알림으로 적고, 나머지 '알려줘'는 질문이다.
     if (/알려\s?줘$/.test(t) && /(\d|한|두|세|네|다섯|여섯|일곱|여덟|아홉|열)\s?시|내일|모레|다음\s?(주|달)|요일에|\d일에|잊|꼭|때\s?알려/.test(t) && !/뭐|뭘|언제|며칠|얼마|몇\s?(번|건)|누가|목록|일정|할\s?일|기록|내역/.test(t)) return false;
+    if (/(는지|인지|나요|까요|일까|을까|던가|는가|인가요?)[.?]?$|궁금|(알려|보여|읽어|찾아)\s?주(세요|시겠|실래)|(간|온|받은|다녀온|방문한|방문|제공한|제공|준|먹은|드린)\s?(날|날짜)(은|는|이)?$|(날짜|언제)(요)?$/.test(t)) return true;
     return /\?$|(^|\s)(뭐|뭘|무엇|무슨|언제|며칠|어디|누구|누가|얼마)|몇\s?(시|번|회|건|개|차례)|(알려|보여|읽어|찾아)\s?(줘|줄래|주라|봐|달라)|(었|았|였|갔|왔|했|탔|렀|졌)(나|니|나요|던가|을까|었나|었지\?)$|적\s?(이\s?)?(있|없)(어|나|니|지|었어|었나)?$|횟수|얼마야|어땠|어때|더라$|(목록|일정|할\s?일|기록|내역)(은|는|이야)?\??$/.test(t);
   }
 
   // 같은 뜻의 다른 말을 하나로 묶는다. 띄어쓰기는 없앤 뒤 비교한다.
   const TOPICS = [
+    ['치과', /치과|이빨|치아/], ['안과', /안과/], ['내과', /내과/], ['정형외과', /정형외과/], ['한의원', /한의원|한방/], ['피부과', /피부과/], ['이비인후과', /이비인후과/],
+    ['점심', /점심/], ['저녁밥', /저녁\s?(밥|식사)/], ['아침밥', /아침\s?(밥|식사)/],
     ['병원', /병원|진료|검진|외래|응급실/],
     ['약', /(?<![예계절])약(?!속|간)|처방/],
     ['입원', /입원/], ['퇴원', /퇴원/],
@@ -686,10 +713,31 @@
     ['두통', /두통|머리가?아/], ['어지러움', /어지/], ['구토', /구토|토했/], ['설사', /설사/],
     ['혈압', /혈압/], ['혈당', /혈당|당수치/],
     ['통증', /통증|아프|아팠|아파/],
-    ['목욕', /목욕|씻겨|씻어/], ['청소', /청소/], ['식사', /식사|밥|반찬/], ['빨래', /빨래|세탁/],
+    ['목욕', /목욕|씻겨|씻어/], ['청소', /청소/], ['식사', /식사|밥|반찬|점심/], ['빨래', /빨래|세탁/],
     ['수술', /수술/], ['면회', /면회/], ['깁스', /깁스|기브스/], ['상담', /상담/], ['치료', /치료|재활(?!용)/], ['방문', /방문|다녀/],
   ];
   const topicsIn = (t) => TOPICS.filter(([, re]) => re.test(norm(t)));
+  const NARROW = /^(치과|안과|내과|정형외과|한의원|피부과|이비인후과)$/;
+  function topicsFor(text) {
+    let found = topicsIn(text);
+    const names = found.map(([n]) => n);
+    const drop = new Set();
+    if (names.some((n) => NARROW.test(n))) drop.add('병원');
+    if (names.some((n) => /^(점심|저녁밥|아침밥)$/.test(n))) drop.add('식사');
+    if (names.length > 1) drop.add('방문');
+    return found.filter(([n]) => !drop.has(n));
+  }
+  const ASKING = /^(언제|며칠|뭐|뭘|무엇|무슨|어디|누구|누가|누구를|얼마|몇|알려|보여|읽어|찾아|줘|줄래|주라|주세요|목록|기록|내역|날짜?|요즘|최근|마지막|지난|저번|이번|다음|올해|작년|내년|그럼|그러면|그리고|그때|그건|또|전부|모두|혹시|좀|나|내|내가|나는|적|거|게|건|것|데|때|번|횟수|궁금)/;
+  const VERBISH = /(었|았|였|했|갔|왔|줬|탔|렀|셨|겼|녔|쳤|됐|봤|샀|났)[가-힣]{0,4}$|(는지|나요|까요|을까|일까|더라|던가)$|^(간|온|준|한|본|가|와|해|받은|먹은|드린|하는|가는|오는|받는|제공|방문|다녀온|다녀간|진행|실시|일|있나|있니|있어|있지|있음|건지|야|지|요)$/;
+  const PERIOD_WORD = /^(\d+|한|두|세|일)\s?(일|주|주일|달|개월|월|년)(간|동안|치|째)?(에|의)?$|^(일주일|한달|주말|며칠)|[월화수목금토일](요일|욜)/;
+  function searchWords(rest, subject) {
+    return rest.replace(/(최근|지난|이번|저번)\s?(\d+|한|두|세)?\s?(일|주|달|개월|해)(간|동안)?(에|의)?/g, ' ').replace(/[.,!?]/g, ' ').split(/\s+/)
+      .map((t) => t.replace(/(방문|제공|진료|입원|퇴원|수령|상담|치료|지급)(일|날짜?)(은|는|이)?$/, '$1'))
+      .map((t) => t.replace(/(.{2,}?)(이었지|이였지|이야|이지|인가요|인가|인지|예요|이에요|이가|한테|에게|께서|에서|으로)$/, '$1'))
+      .map((t) => t.replace(/(.{2,})(을|를|은|는|이|가|에|의|도|랑|만)$/, '$1').replace(/^(.)(을|를|은|는)$/, '$1'))
+      .filter((t) => (t.length > 1 || /[A-Z약열밥]/.test(t)) && !ASKING.test(t) && !VERBISH.test(t) && !PERIOD_WORD.test(t)
+        && !(subject && findSubject(t + ' ', [subject])) && !topicsIn(t).length);
+  }
   function periodOf(text, today, w) {
     const y = +today.slice(0, 4), mo = +today.slice(5, 7) - 1, monday = addDays(today, -((toD(today).getUTCDay() + 6) % 7));
     const t = text.replace(/\s/g, '');
@@ -720,14 +768,17 @@
     if (/나중/.test(text)) return list(recs.filter((r) => r.later && r.status === 'open'), '나중으로 둔 일이에요.', '나중으로 둔 일은 없어요.');
 
     const w = parseWhen(text, now);
-    let topics = topicsIn(text);
+    let topics = topicsFor(text);
     const count = /몇\s?(번|회|건|차례)|횟수/.test(text);
     const when = /언제|며칠|날짜|무슨\s?요일/.test(text);
-    const follow = /^(그럼|그러면|그리고|그때|그건|또)/.test(text) || (!!prev && !topics.length && (count || when));
+    let words = searchWords(w.rest, subject);
+    if (topics.length) words = words.filter((x) => !/^(증세|증상|약속|진료|기운)$/.test(x));
+    // 앞 질문의 주제는 '그럼 …'처럼 이어 묻거나, 찾을 말이 하나도 없는 물음일 때만 물려받는다.
+    const follow = /^(그럼|그러면|그리고|그때|그건|또)(\s|$)/.test(text) || (!!prev && !topics.length && !words.length && !subject && (count || when));
     let carried = '';
     if (follow && prev) {
       if (!subject && prev.subject) { subject = prev.subject; carried = subject; }
-      if (!topics.length && prev.topic) topics = TOPICS.filter(([n]) => n === prev.topic);
+      if (!topics.length && !words.length && prev.topic) topics = TOPICS.filter(([n]) => n === prev.topic);
     }
     const period = periodOf(text, today, w);
 
@@ -743,19 +794,12 @@
       return list(rs, `${name} 챙길 것이에요.`, `${name}은 적어 둔 것이 없어요.`);
     }
 
-    // 주제(병원, 발작 …)나 낱말로 찾기
-    let words = [];
-    if (!topics.length) {
-      words = tokens(w.rest.replace(/알려|보여|읽어|찾아|줘|줄래|목록|기록|내역|뭐(였지|야)?|언제|며칠|날짜|날|몇\s?번|였지|이지|이야|였어|있었어|있었지|어땠어|어때|했지|했어|했더라|였더라|요즘|\?/g, ' '))
-        .filter((t) => (t.length > 1 || /[A-Z]/.test(t)) && !(subject && findSubject(t + ' ', [subject])) && !/^(최근|마지막|지난|이번|올해|그럼|그러면|전부|모두|했|한$|일$|어떻|게$)/.test(t));
-    }
-    let strict = false;
+    // 주제(병원, 발작 …)와 낱말이 모두 든 기록만 찾는다. 하나만 맞는 기록은 답에 넣지 않는다.
     const about = (r) => {
       const t = norm(r.text + ' ' + (r.original || ''));
-      if (topics.length) return (strict ? topics.every(([, re]) => re.test(t)) : topics.some(([, re]) => re.test(t)));
-      return words.length ? words.some((x) => t.includes(x.length > 2 ? x.slice(0, 2) : x)) : true;
+      return topics.every(([, re]) => re.test(t)) && words.every((x) => t.includes(x.length > 2 ? x.slice(0, 2) : x));
     };
-    const topicName = topics.length ? topics[0][0] : words.join(' ');
+    const topicName = [...topics.map(([n]) => n), ...words].join(' ');
     state.context = { kind: 'record', subject, topic: topics.length ? topics[0][0] : null };
     const head = `${subject ? (subject === '나' ? '내 ' : subject + ' ') : ''}${period ? period.name + ' ' : ''}${topicName ? topicName + ' ' : ''}`;
     if (!subject && !topics.length && !words.length && !period && !/뭐|기록|한\s?일/.test(text)) return { reply: '무엇을 찾을지 한 번 더 말해 주세요. 예: 병원 언제 갔지?' };
@@ -763,7 +807,6 @@
     const wantFuture = /예약|다음\s?(번|병원|진료|약)|가야|가는\s?(날|게)|갈\s?(날|게|건)|받을|해야|있어\??$/.test(text) && !/갔|간\s?(게|날|적|거)|온\s?(게|날|적|거)|다녀|탔|받았|받은|했|였|었/.test(text);
     // 여러 낱말을 물으면 모두 든 기록을 먼저 찾는다.
     let found = recs.filter((r) => ofSubject(r) && about(r) && inPeriod(r));
-    if (topics.length > 1) { strict = true; const all = found.filter(about); strict = false; if (all.length) found = all; }
     const effective = (r) => r.date || kstToday(new Date(r.createdAt));
     if (!period) {
       const side = found.filter((r) => (wantFuture ? r.date && r.date >= today : effective(r) <= today));
@@ -781,8 +824,7 @@
       if (unassigned.length) return list(unassigned.slice(-3).reverse(), `${head}기록은 없어요. 누구 것인지 안 적힌 비슷한 기록은 있어요.`, '');
       const elsePeriod = period ? recs.filter((r) => ofSubject(r) && about(r)) : [];
       if (elsePeriod.length) return list(elsePeriod.slice(-3).reverse(), `${head}기록은 없어요. 다른 날 기록은 있어요.`, '');
-      const recent = subject && (topics.length || words.length) ? recs.filter(ofSubject).slice(-3).reverse() : [];
-      return recent.length ? list(recent, `${head}기록은 없어요. 최근에 적은 다른 기록이에요.`, '') : { reply: `${head}기록은 없어요.` };
+      return { reply: `${head}기록은 없어요.` };
     }
 
     const lead = carried ? `(${carried} 이야기로 알아들었어요)\n` : '';
@@ -790,7 +832,7 @@
       const out = list(found.slice(0, 8), `${lead}${head}기록은 ${found.length}건이에요. 적어 둔 것만 센 거예요.`, '');
       return out;
     }
-    if (when) return list(found.slice(0, 3), `${lead}${head}기록이에요. 가장 ${wantFuture ? '가까운' : '최근'} 날은 ${label(effective(found[0]))}이에요.`, '');
+    if (when) return list(found.filter((r) => effective(r) === effective(found[0])).slice(0, 3), `${lead}${head}${wantFuture ? '가장 가까운' : '가장 최근'} 날은 ${label(effective(found[0]))}이에요.`, '');
     return list(found.slice(0, 8), `${lead}${head}기록 ${found.length}건이에요.`, '');
   }
 
@@ -852,6 +894,15 @@
     const raw = applyFixes(String(input || '').replace(/\s+/g, ' ').trim(), state.fixes);
     if (!raw) return { reply: '다시 한 번 말씀해 주세요.' };
     const text = mask(raw, state.aliases);
+    const asks = opts.mode === 'write' ? () => false : isQuestion;
+
+    if (opts.mode === 'ask') {
+      state.pending = null;
+      const ins = canonical(raw, state.aliases);
+      if (isInsuranceQuestion(state, ins)) return answerInsurance(state, ins);
+      if (isMonthly(text)) return askReport(state, findSubject(text, state.subjects) || (/(^|\s)(나|내|내가)(\s|$)/.test(text) ? '나' : null), monthOf(text, today), today);
+      return answer(state, text, now);
+    }
 
     const pending = state.pending;
     state.pending = null;
@@ -906,11 +957,11 @@
     }
 
     const insName = canonical(raw, state.aliases);
-    if (isQuestion(raw) && isInsuranceQuestion(state, insName)) return answerInsurance(state, insName);
+    if (asks(raw) && isInsuranceQuestion(state, insName)) return answerInsurance(state, insName);
 
     // 보험 이야기는 실명을 지키며 따로 적고, 나머지 말은 별칭으로 바꿔 적는다.
     let rest = text, insured = null;
-    if (!isQuestion(raw) && INS_WORD.test(raw)) {
+    if (!asks(raw) && INS_WORD.test(raw)) {
       const ins = [], other = [];
       for (const c of splitClauses(raw)) {
         const belongs = INS_WORD.test(c) ? isInsuranceStatement(c) || /바꿔|수정|변경|정정/.test(c) || ins.length > 0 : ins.length > 0 && isAmountSaid(c);
@@ -934,13 +985,13 @@
       }
     }
 
-    if (!insured && isMonthly(rest)) {
+    if (!insured && opts.mode !== 'write' && isMonthly(rest)) {
       const who = findSubject(rest, state.subjects) || (/(^|\s)(나|내|내가)(\s|$)/.test(rest) ? '나' : null);
       return askReport(state, who, monthOf(rest, today), today);
     }
 
     if (!insured) {
-      if (isQuestion(rest)) return answer(state, rest, now);
+      if (asks(rest)) return answer(state, rest, now);
       const c = command(state, rest, now);
       if (c) return c;
     }
@@ -1065,5 +1116,5 @@
     return readSettings(JSON.parse(new TextDecoder().decode(plain)));
   }
 
-  return { readSettings, makeLink, readLink, SETTING_KEYS, monthRecords, category, handle, applyOp, mask, canonical, display, pickAlternative, parseAliases, mergeAliases, parseFixes, applyAliases, similarName, parseWhen, splitClauses, findSubject, dayList, overdue, line, hit, label, timeLabel, kstToday, addDays, koNum, won, parseInsurance, TYPE_NAME };
+  return { isQuestion, readSettings, makeLink, readLink, SETTING_KEYS, monthRecords, category, handle, applyOp, mask, canonical, display, pickAlternative, parseAliases, mergeAliases, parseFixes, applyAliases, similarName, parseWhen, splitClauses, findSubject, dayList, overdue, line, hit, label, timeLabel, kstToday, addDays, koNum, won, parseInsurance, TYPE_NAME };
 });

@@ -50,7 +50,8 @@
     <button id="typeopen" class="small" type="button">직접 적기</button>
     <form id="form" hidden>
       <textarea id="text" rows="2" placeholder="여기에 적어 주세요" aria-label="말할 내용"></textarea>
-      <button type="submit">적어 줘</button>
+      <button id="ask" type="button">🔍 물어보기</button>
+      <button type="submit">✏️ 적어 두기</button>
     </form>
     <button id="familyopen" class="small" type="button">가족 관리</button>
   </section>
@@ -100,6 +101,13 @@
     </details>
 
     <details><summary>전체 기록 확인·고치기</summary>
+      <div id="picktools">
+        <button id="pickall" type="button">전체 선택</button>
+        <button id="picknone" type="button">전체 해제</button>
+        <span id="pickcount">0개 선택</span>
+        <button id="pickdel" class="danger" type="button" disabled>선택 삭제</button>
+      </div>
+      <div id="pickconfirm" class="confirm" hidden></div>
       <ul id="all"></ul>
     </details>
 
@@ -151,7 +159,7 @@
         <li>말을 알아듣는 것은 정해진 규칙으로 해요. 틀리게 분류되면 ‘전체 기록 확인·고치기’에서 바꿔 주세요.</li>
         <li>보험은 말한 내용만 적어요. 약관이나 실제 지급 여부는 확인하지 않아요.</li>
       </ul>
-      <p class="hint">앱 버전 4.2</p>
+      <p class="hint">앱 버전 4.3</p>
     </details>
   </section>
 </main>
